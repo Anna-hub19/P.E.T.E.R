@@ -1,19 +1,22 @@
 """
-JARVIS v2 - sem dependências (só biblioteca padrão do Python).
-Reaproveita a interface do jarvisApp.py (deixe os dois na mesma pasta).
+PETER - assistente virtual pessoal (Python + Ollama). Usa só a biblioteca padrão do Python.
 
-    python jarvis_v2.py                # usa jarvisApp.py
-    python jarvis_v2.py outro.py       # ou informe o nome do arquivo
+    python peter_v2.py              # abre o Peter
+    python peter_v2.py --hora 8     # simula 8h da manhã (testar o briefing)
+    python peter_v2.py minha.py     # (opcional) usa o HTML de outro arquivo no lugar do embutido
 
-Digite "ajuda" no chat para ver todos os comandos.
-A pesquisa na web só funciona com o pacote ddgs instalado (opcional).
+Digite "ajuda" no chat para ver os comandos. O botão ? mostra os mais usados e a engrenagem abre as configurações.
+Opcional: pip install ddgs (pesquisa na web e radar de vagas) e pip install pypdf (ler currículo em PDF).
 """
 
 import base64
 import difflib
 import hashlib
+import hmac
 import html
 import json
+import logging
+import logging.handlers
 import math
 import os
 import re
@@ -45,14 +48,17 @@ except ImportError:
         DDGS = None
 
 OLLAMA = "http://localhost:11434"
-MODELO = "qwen3.5:2b"          # para código, um modelo maior (ex.: qwen2.5-coder:7b) erra bem menos
+MODELO = "qwen3.5:2b"          # modelo RÁPIDO: comandos, resumos curtos, conversa leve
+MODELO_GRANDE = "qwen3.5:4b"   # modelo GRANDE: código, cartas, README, revisões, entrevista (ollama pull qwen3.5:4b)
+CHAT_GRANDE = True             # no modo Código do chat, usa o modelo grande
+INTERPRETAR_COM_IA = True      # entende frases livres de ação usando o modelo (com cuidado)
 PORTA = 5055
 NOME = "Peter"   # nome do assistente (aparece na tela e no prompt)
 USUARIO = "Bia"   # como o assistente chama você nas saudações
 CIDADE = {"nome": "Aracaju", "lat": -10.9091, "lon": -37.0677}   # para a previsão do tempo
 TEMA = "tech"      # "tech" (painel futurista) ou "peter" (vermelho e azul, quadrinhos)
 APELIDOS = ["peter", "péter", "pêter", "piter", "pitter", "piiter", "pieter", "pitera", "pitra", "pítera", "píter",
-            "piterá", "píter ia", "peter ia", "piti", "pitero", "petero", "pitty"]   # como o reconhecimento de voz costuma escrever o nome
+            "piterá", "píter ia", "peter ia", "piti", "pitero", "petero"]   # como o reconhecimento de voz costuma escrever o nome
 FONETICA = ["piter", "peter"]   # base do reconhecimento aproximado do nome (aceita variações de 1 letra)
 NOME_FALA = "Píter"             # como a voz deve pronunciar o nome
 VOZES_MASCULINAS = ["antonio", "donato", "humberto", "fabio", "julio", "daniel", "ricardo"]   # português (Edge: "Antonio" é a mais natural)
@@ -63,7 +69,13 @@ FECHAR_JANELA = True            # ao fechar o Peter, encerra também o Edge do P
 VOZ_VELOCIDADE = 1.05           # 1 = normal
 VOZ_TOM = 1.06                  # um pouco mais agudo = voz mais jovem (use 1 para o tom original)
 ESPERA_FALA_MS = 2300           # silêncio (em ms) esperado antes de enviar o que você falou; aumente se ainda cortar frases longas
-PASTA = Path.home() / ".jarvis"
+PASTA = Path.home() / ".peter"
+_ANTIGA = Path.home() / ".jarvis"        # nome antigo da pasta de dados: migra sem perder nada
+if _ANTIGA.exists() and not PASTA.exists():
+    try:
+        shutil.move(str(_ANTIGA), str(PASTA))
+    except OSError:
+        PASTA = _ANTIGA                   # em uso por outro programa: continua na pasta antiga
 ARQ = PASTA / "tarefas.json"
 CFG = PASTA / "config.json"
 CURR = PASTA / "curriculo.txt"
@@ -74,6 +86,37 @@ SPOTIFY_TOKEN = PASTA / "spotify_token.json"
 BRIEF_ARQ = PASTA / "briefing.json"
 PASTA_CAND = PASTA / "candidaturas"
 PASTA_CAND.mkdir(parents=True, exist_ok=True)
+CONFIG_ARQ = PASTA / "config.json"
+CAMPOS_CONFIG = {"usuario": "USUARIO", "tema": "TEMA", "voz_tom": "VOZ_TOM", "voz_velocidade": "VOZ_VELOCIDADE", "espera_ms": "ESPERA_FALA_MS",
+                 "modelo_rapido": "MODELO", "modelo_grande": "MODELO_GRANDE", "chat_grande": "CHAT_GRANDE", "interpretar_ia": "INTERPRETAR_COM_IA",
+                 "fechar_ollama": "FECHAR_OLLAMA", "fechar_janela": "FECHAR_JANELA"}
+SO_NO_REINICIO = ("tema", "voz_tom", "voz_velocidade", "espera_ms")      # entram na interface montada ao iniciar
+TOKEN_SESSAO = secrets.token_urlsafe(16)                                  # protege o servidor local contra páginas de fora
+
+
+def aplicar_config():
+    """Lê as configurações salvas pela tela de configurações e sobrescreve as constantes do topo."""
+    try:
+        cfg = json.loads(CONFIG_ARQ.read_text("utf-8")) if CONFIG_ARQ.exists() else {}
+    except ValueError:
+        return
+    for chave, nome in CAMPOS_CONFIG.items():
+        if chave in cfg:
+            globals()[nome] = cfg[chave]
+    if isinstance(cfg.get("cidade"), dict) and {"nome", "lat", "lon"} <= set(cfg["cidade"]):
+        globals()["CIDADE"] = cfg["cidade"]
+
+
+aplicar_config()
+
+LOG = logging.getLogger("peter")           # registro de erros em ~/.peter/peter.log (diga: mostrar log)
+LOG.setLevel(logging.INFO)
+try:
+    _fh = logging.handlers.RotatingFileHandler(PASTA / "peter.log", maxBytes=200_000, backupCount=2, encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    LOG.addHandler(_fh)
+except OSError:
+    pass
 
 IGNORAR = {".git", "node_modules", "bin", "obj", "dist", "build", "__pycache__", ".venv", "venv", ".idea", ".vs", ".angular"}
 EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".scss", ".cs", ".java", ".json", ".md", ".sql", ".txt", ".xml", ".yml", ".yaml", ".csproj"}
@@ -123,13 +166,164 @@ if not CURR.exists():
     CURR.write_text(MODELO_CURRICULO, "utf-8")
 
 _args = sys.argv[1:]
-HORA_TESTE = None          # python jarvis_v2.py --hora 8   (simula 8h da manhã para testar o briefing)
+HORA_TESTE = None          # python peter_v2.py --hora 8   (simula 8h da manhã para testar o briefing)
 if "--hora" in _args:
     _i = _args.index("--hora")
     HORA_TESTE = int(_args[_i + 1]) % 24
     del _args[_i:_i + 2]
-origem = Path(_args[0] if _args else "peterApp.py")
-HTML = re.search(r'HTML = r"""(.*?)"""', origem.read_text("utf-8"), re.S).group(1)
+origem = Path(_args[0]) if _args else None      # opcional: HTML de outro arquivo
+HTML_BASE = r"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PETER</title>
+<style>
+:root{--bg:#050b14;--card:#0b1626;--borda:#17334f;--azul:#38e1ff;--ouro:#ffb547;--ok:#4ade80;--txt:#d7e8f7;--mudo:#7f97ad}
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--txt);height:100vh;display:flex;flex-direction:column;
+background:radial-gradient(1200px 600px at 50% -10%,#0d2a47 0,var(--bg) 60%)}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--borda);flex-wrap:wrap}
+h1{font-size:18px;letter-spacing:6px;color:var(--azul);text-shadow:0 0 14px #38e1ff88}
+.modos{display:flex;gap:6px;margin-left:auto}
+.chip{background:transparent;border:1px solid var(--borda);color:var(--mudo);padding:6px 14px;border-radius:99px;cursor:pointer;font:inherit;font-size:13px;transition:.2s}
+.chip:hover{border-color:var(--azul);color:var(--txt)}
+.chip.on{background:#38e1ff1a;border-color:var(--azul);color:var(--azul)}
+main{flex:1;display:grid;grid-template-columns:1fr 310px;gap:18px;padding:18px 22px;min-height:0}
+.col{display:flex;flex-direction:column;min-height:0;gap:14px}
+.card{background:var(--card);border:1px solid var(--borda);border-radius:16px;padding:16px}
+#msgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:4px 4px 4px 0}
+.m{max-width:84%;padding:10px 14px;border-radius:14px;animation:subir .25s ease}
+.m.u{align-self:flex-end;background:#12406a;border-bottom-right-radius:4px}
+.m.j{align-self:flex-start;background:var(--card);border:1px solid var(--borda);border-bottom-left-radius:4px}
+.m pre{background:#030811;border:1px solid var(--borda);border-radius:10px;padding:10px;margin:8px 0 2px;overflow-x:auto;position:relative;font:13px Consolas,monospace;color:#9be8ff}
+.m pre button{position:absolute;top:6px;right:6px;background:var(--borda);color:var(--txt);border:0;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px}
+.m a{color:var(--azul);font-size:12px;display:block;margin-top:4px}
+.dica{text-align:center;color:var(--mudo);margin:auto}
+.dica .chip{margin:4px}
+.controle{display:flex;align-items:center;gap:14px}
+.orb{width:84px;height:84px;border-radius:50%;border:2px solid var(--azul);cursor:pointer;flex:none;position:relative;
+background:radial-gradient(circle,#c8f6ff 0,var(--azul) 22%,#0a4a6e 60%,#06182a 100%);box-shadow:0 0 28px #38e1ff77,inset 0 0 18px #38e1ff55;transition:.3s}
+.orb::after{content:"";position:absolute;inset:-9px;border-radius:50%;border:2px dashed #38e1ff55;animation:gira 14s linear infinite}
+.orb:hover{transform:scale(1.05)}
+.orb.ouvindo{border-color:var(--ok);box-shadow:0 0 40px #4ade80aa,inset 0 0 22px #4ade8077;animation:pulso 1s infinite}
+.orb.pensando::after{border-color:var(--ouro);animation:gira 1.2s linear infinite}
+.orb.falando{border-color:var(--ouro);box-shadow:0 0 40px #ffb547aa;animation:pulso 1.6s infinite}
+#estado{font-size:12px;color:var(--mudo);margin-top:6px;text-align:center}
+.entrada{flex:1;display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--borda);border-radius:99px;padding:6px 6px 6px 18px}
+.entrada:focus-within{border-color:var(--azul)}
+input{background:transparent;border:0;outline:0;color:var(--txt);font:inherit;flex:1;min-width:0}
+.btn{background:var(--azul);color:#032;border:0;border-radius:99px;padding:8px 18px;font-weight:600;cursor:pointer}
+.btn.web{background:transparent;color:var(--mudo);border:1px solid var(--borda);font-weight:400;padding:7px 12px}
+.btn.web.on{color:var(--azul);border-color:var(--azul);background:#38e1ff1a}
+h2{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--mudo);margin-bottom:10px}
+.t{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #12263b}
+.t input[type=checkbox]{accent-color:var(--azul)}
+.t span{flex:1}.t.f span{text-decoration:line-through;color:var(--mudo)}
+.t button{background:none;border:0;color:var(--mudo);cursor:pointer}
+#lista{max-height:34vh;overflow-y:auto;margin-top:8px}
+#tempo{font-size:34px;font-weight:300;letter-spacing:3px;color:var(--ouro);text-align:center;margin:4px 0 10px}
+.row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+@keyframes gira{to{transform:rotate(360deg)}}
+@keyframes pulso{50%{transform:scale(1.08)}}
+@keyframes subir{from{opacity:0;transform:translateY(8px)}}
+@media(max-width:820px){main{grid-template-columns:1fr;overflow-y:auto}body{height:auto;min-height:100vh}#msgs{min-height:50vh}}
+</style></head><body>
+<header><h1>P.E.T.E.R</h1>
+<div class="modos">
+<button class="chip on" data-m="dev">💻 Código</button>
+<button class="chip" data-m="pesquisa">🔎 Pesquisa</button>
+<button class="chip" data-m="org">📋 Organização</button></div></header>
+<main>
+<section class="col">
+<div id="msgs"><div class="dica" id="dica">
+<p style="font-size:20px;margin-bottom:6px">Olá! Como posso ajudar?</p>
+<p>Clique na esfera (ou aperte <b>Espaço</b>) e fale. Ou experimente:</p>
+<div style="margin-top:10px">
+<button class="chip" data-s="Explique o que é injeção de dependência no Angular">Explique um conceito</button>
+<button class="chip" data-s="Anote tarefa estudar C# hoje">Anotar tarefa</button>
+<button class="chip" data-s="Foco de 25 minutos">Modo foco</button>
+<button class="chip" data-s="Abrir GitHub">Abrir GitHub</button></div></div></div>
+<div class="controle">
+<div><div class="orb" id="orb" title="Falar (Espaço)"></div><div id="estado">Pronto</div></div>
+<div class="entrada"><input id="txt" placeholder="Ou digite aqui e aperte Enter..." autocomplete="off">
+<button class="btn web" id="web" title="Buscar na web antes de responder">🌐 Web</button>
+<button class="btn" id="env">Enviar</button></div></div>
+</section>
+<aside class="col">
+<div class="card"><h2>Tarefas</h2>
+<input id="nt" placeholder="+ nova tarefa (Enter)" style="width:100%;border-bottom:1px solid var(--borda);padding:4px 0">
+<div id="lista"></div></div>
+<div class="card"><h2>Foco</h2><div id="tempo">00:00</div>
+<div class="row"><button class="chip" data-f="15">15 min</button><button class="chip" data-f="25">25 min</button>
+<button class="chip" data-f="50">50 min</button><button class="chip" data-f="0">Parar</button></div></div>
+</aside></main>
+<script>
+const $=s=>document.querySelector(s);
+let hist=[],modo="dev",pesq=false,estado="",rec=null,ouvindo=false,timer=null;
+const SITES={github:"https://github.com",linkedin:"https://www.linkedin.com/jobs/",youtube:"https://www.youtube.com",gmail:"https://mail.google.com","stack overflow":"https://stackoverflow.com",claude:"https://claude.ai"};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function set(e,t){["ouvindo","pensando","falando"].forEach(c=>$("#orb").classList.remove(c));
+ if(e)$("#orb").classList.add(e);$("#estado").textContent=t||"Pronto";estado=e}
+function esc(t){return t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
+function fmt(t){return t.split("```").map((p,i)=>i%2?
+ '<pre><button onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">Copiar</button><code>'+esc(p.replace(/^\w*\n/,""))+"</code></pre>":
+ esc(p).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\n/g,"<br>")).join("")}
+function bolha(t,q,fontes){$("#dica")?.remove();const d=document.createElement("div");d.className="m "+q;
+ d.innerHTML=fmt(t)+(fontes||[]).map(f=>'<a href="'+f.url+'" target="_blank">🔗 '+esc(f.titulo)+"</a>").join("");
+ $("#msgs").append(d);$("#msgs").scrollTop=1e9;return d}
+function falar(t){const s=t.replace(/```[\s\S]*?```/g," O código está na tela. ").replace(/[*#`_>]/g,"").trim();
+ if(!s||!window.speechSynthesis){set();return}
+ speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang="pt-BR";
+ const v=speechSynthesis.getVoices().find(v=>v.lang.startsWith("pt-BR"));if(v)u.voice=v;
+ u.onstart=()=>set("falando","Falando...");u.onend=u.onerror=()=>set();speechSynthesis.speak(u)}
+function resp(t,fontes){bolha(t,"j",fontes);falar(t)}
+const norm=t=>t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+async function enviar(texto){texto=texto.trim();if(!texto)return;$("#txt").value="";bolha(texto,"u");
+ const n=norm(texto);let m;
+ if(m=n.match(/(?:anote|anotar|adicione|criar|crie)(?: uma| a)? (?:tarefa|lembrete)(?: de| para)?:? (.+)/)){
+  await fetch("/api/tarefas",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({texto:m[1]})});
+  carregar();return resp("Tarefa anotada: "+m[1]+".")}
+ if(m=n.match(/foco (?:de )?(\d+)/)){foco(+m[1]);return resp("Modo foco de "+m[1]+" minutos iniciado. Bom trabalho!")}
+ if(m=n.match(/abr(?:ir|a|e) (?:o |a )?(.+)/)){const k=Object.keys(SITES).find(k=>m[1].includes(k));
+  if(k){window.open(SITES[k],"_blank");return resp("Abrindo "+k+".")}}
+ hist.push({role:"user",content:texto});set("pensando","Pensando...");
+ const usaWeb=pesq||modo==="pesquisa"||/^(pesquise|pesquisar|busque|procure|vagas)/.test(n);
+ try{const r=await(await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
+  body:JSON.stringify({mensagens:hist,modo,pesquisar:usaWeb})})).json();
+  hist.push({role:"assistant",content:r.resposta});resp(r.resposta,r.fontes)}
+ catch(e){set();bolha("Erro de conexão com o servidor.","j")}}
+function ouvir(){if(!SR){bolha("Seu navegador não suporta voz. Use Chrome ou Edge.","j");return}
+ if(ouvindo){rec.stop();return}speechSynthesis.cancel();
+ rec=new SR();rec.lang="pt-BR";rec.interimResults=true;let final="";
+ rec.onstart=()=>{ouvindo=true;set("ouvindo","Ouvindo...")};
+ rec.onresult=e=>{final="";let tmp="";for(const r of e.results)(r.isFinal?final+=r[0].transcript:tmp+=r[0].transcript);
+  $("#txt").value=final||tmp};
+ rec.onend=()=>{ouvindo=false;if(estado==="ouvindo")set();if(final)enviar(final);else $("#txt").value=""};
+ rec.onerror=()=>{ouvindo=false;set()};rec.start()}
+async function carregar(){const t=await(await fetch("/api/tarefas")).json();
+ $("#lista").innerHTML=t.length?t.map((x,i)=>'<div class="t'+(x.feita?" f":"")+'"><input type="checkbox" '+(x.feita?"checked":"")+
+ ' onchange="alt('+i+')"><span>'+esc(x.texto)+'</span><button onclick="del('+i+')">✕</button></div>').join(""):
+ '<p style="color:var(--mudo);padding:6px 0">Nenhuma tarefa ainda.</p>'}
+window.alt=async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()};
+window.del=async i=>{await fetch("/api/tarefas/"+i,{method:"DELETE"});carregar()};
+function foco(min){clearInterval(timer);if(!min){$("#tempo").textContent="00:00";return}
+ let s=min*60;const mostra=()=>$("#tempo").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+ mostra();timer=setInterval(()=>{if(--s<=0){clearInterval(timer);$("#tempo").textContent="00:00";
+  resp("Os "+min+" minutos de foco terminaram. Hora de uma pausa!")}else mostra()},1000)}
+$("#orb").onclick=ouvir;$("#env").onclick=()=>enviar($("#txt").value);
+$("#txt").onkeydown=e=>{if(e.key==="Enter")enviar($("#txt").value)};
+$("#nt").onkeydown=async e=>{if(e.key==="Enter"&&e.target.value.trim()){
+ await fetch("/api/tarefas",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({texto:e.target.value})});
+ e.target.value="";carregar()}};
+$("#web").onclick=e=>{pesq=!pesq;e.currentTarget.classList.toggle("on",pesq)};
+document.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{modo=b.dataset.m;
+ document.querySelectorAll("[data-m]").forEach(x=>x.classList.toggle("on",x===b))});
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>enviar(b.dataset.s));
+document.querySelectorAll("[data-f]").forEach(b=>b.onclick=()=>foco(+b.dataset.f));
+document.addEventListener("keydown",e=>{if(e.code==="Space"&&document.activeElement.tagName!=="INPUT"){e.preventDefault();ouvir()}});
+speechSynthesis.onvoiceschanged=()=>{};carregar();
+</script></body></html>
+"""
+HTML = re.search(r'HTML = r"""(.*?)"""', origem.read_text("utf-8"), re.S).group(1) if origem and origem.exists() else HTML_BASE
 
 # ------------------------------------------------------------------ ajustes da interface
 # 1) voz mais natural (prefere vozes "Natural" do Edge, como Francisca e Antonio)
@@ -150,9 +344,9 @@ HTML = HTML.replace('rec.onresult=e=>{final="";', 'rec.onresult=e=>{clearTimeout
 # o chat passa a vir em partes (o Peter fala frase por frase enquanto o modelo escreve)
 HTML = re.sub(r'await\(await fetch\("/api/chat",\{method:"POST".*?\.json\(\)', 'await chatStream({mensagens:hist,modo,pesquisar:usaWeb})', HTML, flags=re.S)
 
-# 2) ativação por voz: diga "PETER" (sem apertar o botão)
+# 2) ativação por voz: diga "Peter" (sem apertar o botão)
 ESCUTA_JS = r"""
-/* ===== ativação por voz: diga "PETER" ===== */
+/* ===== ativação por voz: diga "Peter" ===== */
 let escuta=false,aguardando=false,pausa=false,recW=null;
 const ATIVA=/\b(__ATIVA__)\b/i;
 function bip(){try{const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();o.frequency.value=880;g.gain.value=.08;o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+.12)}catch(e){}}
@@ -265,7 +459,7 @@ carregar=async function(){
    '</span><button onclick="del('+x.id+')">✕</button></div>').join(""):
    '<p style="color:var(--mudo);padding:6px 0">Nada para hoje. 🎉</p>')+
    (r.outras?'<p class="outras">+'+r.outras+" em outros dias</p>":"")}catch(e){}};
-const _resp=resp;resp=function(t,f){if(window.__jaMostrado){window.__jaMostrado=false;carregar();return}window.__conversa=true;_resp(t,f);carregar()};
+const _resp=resp;resp=function(t,f){if(window.__jaMostrado){window.__jaMostrado=false;carregar();window.atualizarHabitos&&window.atualizarHabitos();return}window.__conversa=true;_resp(t,f);carregar();window.atualizarHabitos&&window.atualizarHabitos()};
 setInterval(carregar,60000);
 let ultimaFala="",repetindo=false;
 const _falarU=falar;
@@ -273,6 +467,10 @@ falar=function(t){if(!repetindo&&t&&t.replace(/```[\s\S]*?```/g,"").trim())ultim
 const REP=/^(?:(?:voce )?(?:pode|consegue) )?(?:repit\w+|repet\w+|(?:fal\w+|dig\w+|diz\w+) (?:isso )?de novo)(?: (?:isso|de novo|por favor|a ultima (?:mensagem|resposta|fala)|o que (?:voce )?(?:disse|falou)(?: agora)?))*$|^o que (?:voce )?(?:disse|falou)$/;
 const _enviar=enviar;
 enviar=async function(texto){
+ if(window.__senha||/\bdefinir senha falada\b/i.test(texto)){
+  const mascarado=window.__senha?"••••••":texto.replace(/(senha falada\s*[:=]?\s*).+/i,"$1••••••");
+  $("#txt").value="";bolha(mascarado,"u");window.__senha=false;
+  const r=await chatStream({mensagens:[{role:"user",content:texto}],modo:"dev",pesquisar:false});resp(r.resposta,r.fontes);return}
  const n=norm(texto).replace(ATIVA,"").replace(/[.,!?]/g," ").replace(/\s+/g," ").trim();
  if(/^(?:pare|para|chega|silencio|cala a boca|fica quieto)(?: de falar| por favor)?$/.test(n)){try{speechSynthesis.cancel()}catch(e){}set();$("#txt").value="";return}
  if(REP.test(n)){$("#txt").value="";bolha(texto,"u");repetindo=true;falar(ultimaFala||"Ainda não falei nada.");repetindo=false;return}
@@ -297,6 +495,7 @@ function aplicarUI(ui){if(!ui)return;
  if(ui.voz==="listar"){bolha("Vozes ("+(window.__lang==="en"?"inglês":"português")+"): "+vozesLingua().map(v=>v.name).join(", ")+". Em uso: "+((escolherVoz()||{}).name||"padrão"),"j")}
  if(ui.voz==="trocar"){const ms=vozesMasc();if(ms.length<2)bolha("Só encontrei uma voz masculina neste navegador.","j");
   else{const L=window.__lang==="en"?"en":"pt",prox=ms[(ms.indexOf(escolherVoz())+1)%ms.length];try{localStorage.setItem("peterVoz_"+L,prox.name)}catch(e){}vozFixa[L]=prox.name;bolha("Nova voz: "+prox.name,"j")}}
+ if("senha" in ui)window.__senha=ui.senha;
  if("ditado" in ui){ditado=ui.ditado;$("#estado").textContent=ui.ditado?"✍️ Ditado ligado":"Ditado desligado"}}
 fetch("/api/prefs").then(r=>r.json()).then(p=>aplicarUI({privacidade:p.privacidade,lang:p.ingles?"en":"pt"})).catch(()=>{});
 /* ----- resposta em partes: o Peter começa a falar enquanto o modelo ainda escreve ----- */
@@ -342,9 +541,43 @@ async function pollAvisos(){
   if(x.texto){bolha("🔔 "+x.texto,"j");if(!window.__mudo){window.__conversa=false;falar(x.texto)}
    try{if(Notification.permission==="granted")new Notification("Peter",{body:window.__mudo?"Você tem um aviso.":x.texto})}catch(e){}}}}
 setInterval(pollAvisos,3000);try{Notification.requestPermission()}catch(e){}
+/* ----- ajuda visual (?) e configurações (engrenagem) ----- */
+(function(){
+ const modos=document.querySelector(".modos"),bAj=document.createElement("button"),bCf=document.createElement("button");
+ bAj.className=bCf.className="chip";bAj.textContent="?";bAj.title="Comandos mais usados";bCf.textContent="⚙";bCf.title="Configurações";modos.append(bAj,bCf);
+ const mk=id=>{const d=document.createElement("div");d.className="ov";d.id=id;d.innerHTML='<div class="painel"><button class="fechar" aria-label="Fechar">×</button><div class="corpo"></div></div>';
+  document.body.append(d);d.addEventListener("click",e=>{if(e.target===d||e.target.classList.contains("fechar"))d.classList.remove("on")});return d};
+ const ov1=mk("ovAjuda"),ov2=mk("ovConfig");
+ const GRUPOS=[["Dia a dia",["anote tarefa estudar Angular amanhã às 15h","marque a tarefa estudar Angular como concluída","minhas tarefas","fechamento do dia","resumo do dia"]],
+  ["Hábitos",["fiz musculação","corri 5 km","tomei creatina","tomei ômega 3","bebi água","meus hábitos","lembre-me de tomar creatina todo dia às 8h"]],
+  ["Música e apps",["toque música","pausar música","próxima música","abrir o vs code","abrir o github","protocolo estudo"]],
+  ["Projeto",["usar projeto D:\\codigos\\meu-app","status do git","sugerir mensagem de commit","rodar projeto","fazer backup do projeto"]],
+  ["Vagas",["vagas de angular","carta para vaga: ","salvar vaga <link> <título>","próxima vaga","radar de vagas"]],
+  ["Peter",["repita","pare","trocar de voz","modo privacidade","verificar modelos","mostrar log","encerrar o Peter"]]];
+ bAj.onclick=()=>{ov1.querySelector(".corpo").innerHTML='<h3>Comandos mais usados</h3>'+GRUPOS.map(g=>'<div class="grp"><b>'+g[0]+'</b>'+g[1].map(c=>'<span class="cmd">'+esc(c)+"</span>").join("")+"</div>").join("")+
+   '<div class="grp"><b>Dicas</b>Clique em um comando para colocá-lo na caixa de texto e edite se precisar. Diga <i>ajuda</i> no chat para ver a lista completa.</div>';ov1.classList.add("on")};
+ ov1.addEventListener("click",e=>{const c=e.target.closest(".cmd");if(c){$("#txt").value=c.textContent;ov1.classList.remove("on");$("#txt").focus()}});
+ const CAMPOS=[["usuario","Como o Peter te chama","text",""],["cidade","Cidade (previsão do tempo)","text","a latitude e a longitude são buscadas sozinhas"],
+  ["tema","Tema","select","tech|peter"],["voz_tom","Tom da voz","number","0.5 a 2 (1 = normal; mais alto = mais jovem)"],["voz_velocidade","Velocidade da voz","number","0.5 a 2"],
+  ["espera_ms","Espera ao falar (ms)","number","silêncio antes de enviar; aumente se cortar frases longas"],
+  ["modelo_rapido","Modelo rápido","text","comandos e conversa leve"],["modelo_grande","Modelo grande","text","código, cartas, README, entrevista"],
+  ["chat_grande","Usar o modelo grande no modo Código","check",""],["interpretar_ia","Entender frases livres com IA","check",""],
+  ["fechar_ollama","Fechar o Ollama ao fechar o Peter","check",""],["fechar_janela","Fechar o Edge do Peter ao sair","check",""]];
+ bCf.onclick=async()=>{let c={};try{c=await(await fetch("/api/config")).json()}catch(e){}
+  ov2.querySelector(".corpo").innerHTML='<h3>Configurações</h3>'+CAMPOS.map(([k,n,t,d])=>'<div class="campo"><label for="cf_'+k+'">'+n+"</label>"+
+   (t==="select"?'<select id="cf_'+k+'">'+d.split("|").map(o=>"<option"+(c[k]===o?" selected":"")+">"+o+"</option>").join("")+"</select>":
+    t==="check"?'<input id="cf_'+k+'" type="checkbox"'+(c[k]?" checked":"")+' style="width:auto">':
+    '<input id="cf_'+k+'" type="'+t+'" step="any" value="'+esc(String(c[k]??""))+'">')+(t!=="select"&&t!=="check"&&d?"<small>"+d+"</small>":"")+"</div>").join("")+
+   '<div class="campo"><span></span><span><button class="btn" id="cfSalvar">Salvar</button> <span id="cfMsg" style="color:var(--mudo);font-size:12px;margin-left:8px"></span></span></div>';
+  ov2.classList.add("on");
+  $("#cfSalvar").onclick=async()=>{const d={};for(const [k,,t] of CAMPOS){const el=$("#cf_"+k);d[k]=t==="check"?el.checked:t==="number"?Number(el.value):el.value}
+   const r=await(await fetch("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json();
+   $("#cfMsg").textContent=(r.invalidos&&r.invalidos.length?"Valor inválido em: "+r.invalidos.join(", ")+". ":"")+(r.salvos&&r.salvos.length?"Salvo. ":"")+
+    (r.reiniciar&&r.reiniciar.length?"Tema, voz e espera valem depois de fechar e abrir o Peter.":"")}};
+})();
 /* ----- sinal de vida (o servidor fecha tudo quando a janela some) e links no Chrome ----- */
 const pingar=()=>fetch("/api/ping",{method:"POST"}).catch(()=>{});pingar();setInterval(pingar,4000);
-window.addEventListener("pagehide",()=>{try{navigator.sendBeacon("/api/fechar")}catch(e){}});
+window.addEventListener("pagehide",()=>{try{navigator.sendBeacon("/api/fechar?t="+window.__PT)}catch(e){}});
 document.addEventListener("click",e=>{const a=e.target.closest&&e.target.closest("a[href^='http']");
  if(a){e.preventDefault();fetch("/api/abrir",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:a.href})}).catch(()=>{})}});
 /* ----- painéis do sistema e do projeto, ondas na esfera ----- */
@@ -380,10 +613,18 @@ function htmlProd(p){const max=Math.max(1,...p.dias.map(d=>d.tarefas));
   '</em><div class="barra"><i style="height:'+Math.round(d.tarefas/max*100)+'%"></i></div><span>'+d.rotulo+"</span></div>").join("")+"</div>"+
   '<div class="sb2">Hoje: '+p.hoje+" · semana: "+p.total+" tarefas</div><div class=\"sb2\">Hábitos: "+p.habitos+" · estudo: "+p.estudo+" (7 dias)</div>"}
 (function(){
+ const ch=document.createElement("div");ch.className="card";ch.innerHTML='<h2>Hábitos de hoje</h2><div id="habs" class="habs"></div>';
+ document.querySelector("aside").children[0].after(ch);
+ async function habs(acao){try{const r=await(await fetch(acao?"/api/habito":"/api/habitos",acao?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({h:acao})}:undefined)).json();
+  $("#habs").innerHTML=r.map(x=>'<button class="chip hab'+(x.hoje?" on":"")+'" data-h="'+x.h+'" title="'+esc(x.lembrete?"lembrete: "+x.lembrete:"clique para registrar ou desfazer")+'">'+x.icone+" "+esc(x.nome)+(x.seq?" · "+x.seq:"")+"</button>").join("")}catch(e){}}
+ $("#habs").addEventListener("click",e=>{const b=e.target.closest("[data-h]");if(b)habs(b.dataset.h)});
+ habs();setInterval(()=>habs(),60000);window.atualizarHabitos=()=>habs();
+})();
+(function(){
  const aside=document.querySelector("aside"),primeiro=aside.children[0];
  const cc=document.createElement("div");cc.className="card";cc.style.display="none";cc.innerHTML='<h2>Clima</h2><div id="clima"></div>';
  const cp=document.createElement("div");cp.className="card";cp.innerHTML='<h2>Produtividade</h2><div id="prod"></div>';
- primeiro.after(cc);cc.after(cp);
+ const base=document.getElementById("habs")?document.getElementById("habs").parentElement:primeiro;base.after(cc);cc.after(cp);
  async function clima(){try{const c=await(await fetch("/api/clima")).json();if(c.tipo){cc.style.display="";$("#clima").innerHTML=htmlClima(c)}}catch(x){}}
  async function prod(){try{$("#prod").innerHTML=htmlProd(await(await fetch("/api/produtividade")).json())}catch(x){}}
  const _c=carregar;carregar=async function(){await _c();prod()};
@@ -391,6 +632,8 @@ function htmlProd(p){const max=Math.max(1,...p.dias.map(d=>d.tarefas));
 })();
 carregar();
 """
+HTML = HTML.replace("<script>", '<script>window.__PT="' + TOKEN_SESSAO + '";const _fetch=window.fetch;window.fetch=function(u,o){o=o||{};'
+                    'if((o.method||"GET")!=="GET"){o.headers=Object.assign({"X-Peter":window.__PT},o.headers||{})}return _fetch.call(this,u,o)};', 1)
 ESCUTA_JS = (ESCUTA_JS.replace("__ATIVA__", "|".join(sorted(APELIDOS, key=len, reverse=True))).replace("__NOME__", NOME)
              .replace("__FONETICA__", json.dumps(FONETICA)).replace("__NOME_FALA__", NOME_FALA).replace("__ESPERA__", str(ESPERA_FALA_MS)).replace("__VOZ_M_EN__", json.dumps(VOZES_MASCULINAS_EN))
              .replace("__VOZ_M__", json.dumps(VOZES_MASCULINAS)).replace("__VOZ_F__", VOZES_FEMININAS)
@@ -567,6 +810,16 @@ aside{overflow-y:auto}
 .orb.ouvindo{--ondac:#00ff9d}.orb.falando{--ondac:#b388ff}
 @keyframes onda2{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.9);opacity:0}}
 body.priv .t span,body.priv .m,body.priv .brief,body.priv #proj,body.priv #relogio span{filter:blur(7px)}
+.habs{display:flex;flex-wrap:wrap;gap:6px}.chip.hab{font-size:12px;padding:5px 10px;text-transform:none;letter-spacing:.02em}
+.ov{position:fixed;inset:0;background:#000c;z-index:60;display:none;align-items:center;justify-content:center;padding:20px}.ov.on{display:flex}
+.painel{background:var(--card);border:1px solid var(--borda);border-radius:12px;max-width:780px;width:100%;max-height:86vh;overflow:auto;padding:20px 24px;position:relative}
+.painel h3{margin:0 0 10px;color:var(--rubro);font-size:14px;letter-spacing:.2em;text-transform:uppercase}
+.painel .fechar{position:absolute;right:14px;top:8px;background:none;border:0;color:var(--mudo);font-size:24px;cursor:pointer}
+.grp{margin:12px 0;font-size:14px}.grp b{display:block;color:var(--mudo);font-size:11px;letter-spacing:.2em;text-transform:uppercase;margin-bottom:4px}
+.cmd{display:inline-block;margin:3px 5px 3px 0;padding:4px 10px;border:1px solid var(--borda);border-radius:6px;cursor:pointer;font-size:13px}.cmd:hover{border-color:var(--rubro);color:#fff}
+.campo{display:grid;grid-template-columns:230px 1fr;gap:4px 12px;align-items:center;margin:10px 0;font-size:14px}
+.campo input:not([type=checkbox]),.campo select{background:#00000040;border:1px solid var(--borda);color:var(--txt);border-radius:6px;padding:6px 8px;font:inherit;width:100%}
+.campo small{grid-column:2;color:var(--mudo);font-size:11px}
 .nb{margin:8px 0;padding:9px 12px;border-left:3px solid var(--rubro);background:#ffffff09}
 .nb a,.nb .nt{color:var(--azul);font-weight:600;text-decoration:none}.nb a:hover{text-decoration:underline}
 .nb p{margin:4px 0 2px;font-size:14px}.nb small{color:var(--mudo);font-size:11px;letter-spacing:.06em}
@@ -634,15 +887,21 @@ def so_codigo(t):
     return (m.group(1) if m else t).strip("\n") + "\n"
 
 
-def ollama(msgs, system, tokens=350, ctx=4096, espera=300, temperatura=None):
+def ollama(msgs, system, tokens=350, ctx=4096, espera=300, temperatura=None, grande=False):
+    modelo = MODELO_GRANDE if grande else MODELO
     opcoes = {"num_ctx": ctx, "num_predict": tokens}
     if temperatura is not None:
         opcoes["temperature"] = temperatura
-    corpo = json.dumps({"model": MODELO, "stream": False, "think": False, "keep_alive": "30m", "options": opcoes,
-                        "messages": [{"role": "system", "content": system}] + msgs}).encode()
+    corpo = json.dumps({"model": modelo, "stream": False, "think": False, "keep_alive": "10m" if grande else "30m",
+                        "options": opcoes, "messages": [{"role": "system", "content": system}] + msgs}).encode()
     req = urllib.request.Request(f"{OLLAMA}/api/chat", corpo, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=espera) as r:
-        return json.loads(r.read())["message"]["content"].strip()
+    try:
+        with urllib.request.urlopen(req, timeout=espera) as r:
+            return json.loads(r.read())["message"]["content"].strip()
+    except urllib.error.HTTPError as e:
+        if e.code == 404 and grande and MODELO_GRANDE != MODELO:          # modelo grande não instalado: usa o rápido
+            return ollama(msgs, system, tokens, ctx, espera, temperatura, grande=False)
+        raise
 
 
 def projeto():
@@ -921,6 +1180,8 @@ def _http(url, dados=None, metodo=None, cab=None, corpo_json=None):
             status, txt = r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         status, txt = e.code, e.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, TimeoutError):          # sem internet: status 0, sem derrubar quem chamou
+        return 0, {}
     try:
         return status, (json.loads(txt) if txt.strip() else {})
     except ValueError:
@@ -939,7 +1200,7 @@ def spotify_iniciar_login(client_id):
 
 def _guardar_token(d, client_id, antigo=None):
     tok = {"client_id": client_id, "access_token": d["access_token"],
-           "refresh_token": d.get("refresh_token") or (antigo or {}).get("refresh_token"),
+           "refresh_token": proteger(d["refresh_token"]) if d.get("refresh_token") else (antigo or {}).get("refresh_token"),
            "expira": time.time() + d.get("expires_in", 3600) - 60}
     SPOTIFY_TOKEN.write_text(json.dumps(tok), "utf-8")
     return tok
@@ -969,7 +1230,7 @@ def spotify_token():
     tok = json.loads(SPOTIFY_TOKEN.read_text("utf-8"))
     if time.time() >= tok["expira"]:
         status, d = _http(SPOTIFY_TOKEN_URL, dados={"grant_type": "refresh_token",
-                                                    "refresh_token": tok["refresh_token"], "client_id": tok["client_id"]})
+                                                    "refresh_token": revelar(tok["refresh_token"]), "client_id": tok["client_id"]})
         if status != 200 or not isinstance(d, dict) or "access_token" not in d:
             return None
         tok = _guardar_token(d, tok["client_id"], tok)
@@ -1235,7 +1496,7 @@ def adaptar(descricao):
                "currículo abaixo (nunca invente experiências), gere para a vaga: 1) resumo profissional de 3 linhas; "
                "2) 5 destaques do currículo mais relevantes para a vaga; 3) mensagem curta ao recrutador.\n\n"
                "CURRÍCULO:\n" + CURR.read_text("utf-8")[:6000])
-    saida = ollama([{"role": "user", "content": "Vaga:\n" + descricao[:4000]}], sistema, tokens=900, ctx=6144)
+    saida = ollama([{"role": "user", "content": "Vaga:\n" + descricao[:4000]}], sistema, tokens=900, ctx=6144, grande=True)
     arq = PASTA_CAND / f"{datetime.now():%Y-%m-%d_%H%M}_vaga.txt"
     arq.write_text("VAGA:\n" + descricao + "\n\n---\n\n" + saida, "utf-8")
     ESTADO["carta"] = saida
@@ -1264,6 +1525,9 @@ VAGAS E CURRÍCULO
  carta para vaga: <cole a descrição da vaga>
  abrir meu currículo | abrir vaga <link>
  registrar candidatura <empresa - vaga> | minhas candidaturas
+PEÇA AJUDA AO PRÓPRIO PETER
+ botão ? (comandos mais usados) | botão ⚙ (configurações) | verificar modelos | mostrar log | quais vozes | trocar de voz
+ marque a tarefa <nome> como concluída | desmarcar tarefa <nome> | encerrar o Peter (fecha janela, Ollama e programa)
 MEMÓRIA E PERSONALIDADE
  lembre que meu TCC é dia 12 | o que eu pedi para lembrar | esqueça 1 | seja mais direto / formal / bem-humorado
  modo inglês | sair do modo inglês | modo privacidade | definir senha falada <frase>
@@ -1278,7 +1542,9 @@ DESENVOLVIMENTO
  configurar github <token> | meus pull requests | minhas issues | notificações do github
 DIA A DIA
  anote ideia: ... | diário: ... | minhas notas | o que anotei sobre X | gastei 30 no almoço | quanto gastei hoje
- bebi água | fiz uma pausa | me alonguei | sequência de água | lembre-me de beber água a cada 90 minutos
+ bebi água | fiz uma pausa | me alonguei | fiz musculação | corri 5 km | tomei creatina | tomei ômega 3
+ meus hábitos | quantos treinos fiz esta semana | sequência de creatina | desativar lembrete de creatina
+ lembre-me de tomar creatina todo dia às 8h | lembre-me de beber água a cada 90 minutos
  lembre-me de ligar para o banco amanhã às 10h | hoje estudei Angular | me pergunte sobre o que estudei
  fechamento do dia | resumo da semana | adiar pendentes
 CARREIRA E MONITORES
@@ -1391,7 +1657,7 @@ def comandos_base(texto):
         p = caminho(m.group(1))
         conteudo = p.read_text("utf-8", errors="replace")[:8000]
         return R(ollama([{"role": "user", "content": f"Analise este arquivo ({p.name}): possíveis bugs, "
-                          f"melhorias e boas práticas, em até 5 pontos curtos.\n\n{conteudo}"}], MODOS["dev"], tokens=500, ctx=6144))
+                          f"melhorias e boas práticas, em até 5 pontos curtos.\n\n{conteudo}"}], MODOS["dev"], tokens=500, ctx=6144, grande=True))
 
     if re.search(r"(?:analis\w+|explic\w+) (?:o )?projeto", t, re.I):
         raiz = projeto()
@@ -1403,7 +1669,7 @@ def comandos_base(texto):
         for a in chave:
             resumo += f"\n### {a.relative_to(raiz)}\n{a.read_text('utf-8', errors='replace')[:1200]}\n"
         return R(ollama([{"role": "user", "content": "Explique o propósito e a estrutura deste projeto e sugira "
-                          "3 melhorias.\n\n" + resumo}], MODOS["dev"], tokens=500, ctx=6144))
+                          "3 melhorias.\n\n" + resumo}], MODOS["dev"], tokens=500, ctx=6144, grande=True))
 
     if m := re.search(r"criar (?:o )?arquivo\s+(\S+)\s*(?:com|que|para|:)?\s*(.*)", t, re.I):
         p = caminho(m.group(1))
@@ -1412,7 +1678,7 @@ def comandos_base(texto):
         if not m.group(2).strip():
             return R("Descreva o que o arquivo deve conter, por exemplo: criar arquivo util.py com funções de data.")
         novo = so_codigo(ollama([{"role": "user", "content": f"Crie o arquivo {p.name}: {m.group(2)}"}],
-                                "Responda SOMENTE com o conteúdo completo do arquivo, sem explicações.", tokens=2000))
+                                "Responda SOMENTE com o conteúdo completo do arquivo, sem explicações.", tokens=2000, grande=True))
         ESTADO["pendente"] = {"caminho": p, "conteudo": novo}
         return R(f"Vou criar {p.name} com este conteúdo. Diga confirmar para salvar ou cancelar.\n" + bloco(novo))
 
@@ -1425,7 +1691,7 @@ def comandos_base(texto):
         if len(velho) > 20000:
             return R("Esse arquivo é grande demais para eu editar com segurança. Peça para editar um menor.")
         novo = so_codigo(ollama([{"role": "user", "content": f"Arquivo {p.name}:\n{velho}\n\nMudança pedida: {m.group(2)}"}],
-                                "Responda SOMENTE com o arquivo completo já modificado, sem explicações e sem cortar nada.", tokens=4000, ctx=8192))
+                                "Responda SOMENTE com o arquivo completo já modificado, sem explicações e sem cortar nada.", tokens=4000, ctx=8192, grande=True))
         dif = "".join(difflib.unified_diff(velho.splitlines(True), novo.splitlines(True), "antes", "depois"))
         if not dif:
             return R("Não houve nenhuma mudança no arquivo.")
@@ -1612,6 +1878,7 @@ def responder(d):
     except urllib.error.URLError:
         return R("Não consegui falar com o Ollama. Verifique se ele está aberto.")
     except Exception as e:
+        LOG.exception("responder")
         return R(f"Não consegui concluir: {e}")
 
 
@@ -1619,7 +1886,6 @@ def responder(d):
 # EXTRAS (parte 1): preferências, memória, personalidade, streaming, frases compostas
 # ======================================================================
 PREFS_ARQ, MEMORIA, HISTORICO = PASTA / "prefs.json", PASTA / "memoria.json", PASTA / "historico.json"
-INTERPRETAR_COM_IA = True      # entende frases livres de ação usando o modelo (com cuidado)
 CONFIRMA = ("confirmar", "confirmo", "confirma", "sim", "salvar", "pode salvar", "pode")
 PERSONALIDADES = {"formal": "Use um tom formal e educado.",
                   "bem-humorado": "Use um tom leve e bem-humorado, com no máximo uma piada curta.",
@@ -1687,12 +1953,20 @@ def salvar_historico(ultimo, resposta):
                                             {"role": "assistant", "content": resposta}])[-12:])
 
 
-def ollama_stream(msgs, system, tokens=400, ctx=4096):
-    corpo = json.dumps({"model": MODELO, "stream": True, "think": False, "keep_alive": "30m",
+def ollama_stream(msgs, system, tokens=400, ctx=4096, grande=False):
+    modelo = MODELO_GRANDE if grande else MODELO
+    corpo = json.dumps({"model": modelo, "stream": True, "think": False, "keep_alive": "10m" if grande else "30m",
                         "options": {"num_ctx": ctx, "num_predict": tokens},
                         "messages": [{"role": "system", "content": system}] + msgs}).encode()
     req = urllib.request.Request(f"{OLLAMA}/api/chat", corpo, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
+    try:
+        resposta = urllib.request.urlopen(req, timeout=300)
+    except urllib.error.HTTPError as e:
+        if e.code == 404 and grande and MODELO_GRANDE != MODELO:
+            yield from ollama_stream(msgs, system, tokens, ctx, grande=False)
+            return
+        raise
+    with resposta as r:
         for linha in r:
             if linha.strip():
                 o = json.loads(linha)
@@ -1700,6 +1974,42 @@ def ollama_stream(msgs, system, tokens=400, ctx=4096):
                     yield o["message"]["content"]
                 if o.get("done"):
                     break
+
+
+def usar_grande(d):
+    return CHAT_GRANDE and d.get("modo", "dev") == "dev"
+
+
+def _segredo_ps(script, valor):
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=20, env={**os.environ, "PETER_SEG": valor}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def proteger(texto):
+    """Criptografa com a conta do Windows (DPAPI): só este usuário, neste PC, consegue ler. Fora do Windows guarda em texto."""
+    enc = _segredo_ps("$s=ConvertTo-SecureString $env:PETER_SEG -AsPlainText -Force; ConvertFrom-SecureString $s", texto) \
+        if sys.platform == "win32" else None
+    return "dpapi:" + enc if enc else "texto:" + texto
+
+
+def revelar(valor):
+    if valor.startswith("dpapi:"):
+        return _segredo_ps("$s=ConvertTo-SecureString $env:PETER_SEG; [Runtime.InteropServices.Marshal]::PtrToStringAuto("
+                           "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))", valor[6:])
+    return valor[6:] if valor.startswith("texto:") else valor          # sem prefixo = formato antigo, em texto puro
+
+
+def hash_senha(frase, sal=None):
+    sal = sal or secrets.token_hex(8)
+    return f"pbkdf2${sal}$" + hashlib.pbkdf2_hmac("sha256", _sem_acento(frase).encode(), bytes.fromhex(sal), 200_000).hex()
+
+
+def senha_ok(frase):
+    guardado = prefs().get("senha_hash") or ""
+    if guardado.startswith("pbkdf2$"):
+        return hmac.compare_digest(hash_senha(frase, guardado.split("$")[1]), guardado)
+    return bool(guardado) and hashlib.sha256(_sem_acento(frase).encode()).hexdigest() == guardado     # formato antigo
 
 
 def limpar_nome(texto):
@@ -1716,8 +2026,14 @@ def confirmar_pendente(t):
         return R("Cancelado. Nada foi alterado.")
     senha = prefs().get("senha_hash")
     if pend.get("sensivel") and senha:
-        if hashlib.sha256(_sem_acento(r).encode()).hexdigest() != senha:
-            return R("Essa ação é sensível. Para confirmar, diga a sua senha falada, ou diga cancelar.") if r in CONFIRMA else None
+        if not senha_ok(r):
+            if r in CONFIRMA:
+                return R("Essa ação é sensível. Diga a sua senha falada para confirmar, ou diga cancelar.", ui={"senha": True})
+            pend["tentativas"] = pend.get("tentativas", 0) + 1
+            if pend["tentativas"] >= 3:
+                ESTADO["pendente"] = None
+                return R("Senha incorreta três vezes. Cancelei a ação.", ui={"senha": False})
+            return R("Essa ação é sensível. Diga a sua senha falada para confirmar, ou diga cancelar.", ui={"senha": True})
     elif r not in CONFIRMA:
         return None
     ESTADO["pendente"] = None
@@ -1735,7 +2051,7 @@ def pedir_confirmacao(descricao, executar, sensivel=False):
     ESTADO["pendente"] = {"executar": executar, "sensivel": sensivel}
     aviso = " Diga a sua senha falada para confirmar, ou cancelar." if sensivel and prefs().get("senha_hash") else \
         " Diga confirmar ou cancelar."
-    return R(descricao + aviso)
+    return R(descricao + aviso, ui={"senha": True} if sensivel and prefs().get("senha_hash") else None)
 
 
 # ---- rotas extras (cada recurso novo registra um padrão e uma função)
@@ -1834,7 +2150,7 @@ def comandos(texto):
 
 def conversar(d):
     msgs, sistema, fontes, ultimo = preparar_chat(d)
-    resposta = ollama(msgs, sistema)
+    resposta = ollama(msgs, sistema, grande=usar_grande(d))
     salvar_historico(ultimo, resposta)
     return R(resposta, fontes)
 
@@ -1862,7 +2178,7 @@ def responder_stream(h, d):
     total = ""
     try:
         msgs2, sistema, fontes, ultimo = preparar_chat(d)
-        for pedaco in ollama_stream(msgs2, sistema):
+        for pedaco in ollama_stream(msgs2, sistema, grande=usar_grande(d)):
             total += pedaco
             emitir({"t": pedaco})
         salvar_historico(ultimo, total)
@@ -1873,6 +2189,7 @@ def responder_stream(h, d):
     except urllib.error.URLError:
         emitir({"fim": True, "resposta": "Não consegui falar com o Ollama. Verifique se ele está aberto.", "fontes": []})
     except Exception as e:
+        LOG.exception("responder_stream")
         emitir({"fim": True, "resposta": total or f"Não consegui concluir: {e}", "fontes": []})
 
 
@@ -2132,6 +2449,35 @@ def _cancelar_desligamento(m, t):
     return R("Cancelei o desligamento, se havia algum agendado.")
 
 
+@rota(r"\b(?:mostrar|ver|ler|abrir)\s+(?:o\s+)?(?:log|registro de erros|erros do peter)\b")
+def _ver_log(m, t):
+    try:
+        linhas = (PASTA / "peter.log").read_text("utf-8", errors="replace").splitlines()[-25:]
+    except OSError:
+        linhas = []
+    return R("Últimas linhas do registro:\n" + bloco("\n".join(linhas)) if linhas else "O registro está vazio: nenhum erro até agora.")
+
+
+@rota(r"\blimpar\s+(?:o\s+)?(?:log|registro de erros)\b")
+def _limpar_log(m, t):
+    try:
+        (PASTA / "peter.log").write_text("", "utf-8")
+    except OSError:
+        pass
+    return R("Registro limpo.")
+
+
+@rota(r"\b(?:verificar|ver|quais|mostrar)\s+(?:os\s+)?modelos\b")
+def _modelos(m, t):
+    inst = modelos_instalados()
+    if inst is None:
+        return R("Não consegui falar com o Ollama para listar os modelos.")
+    com_tag = lambda n: n if ":" in n else n + ":latest"
+    estado = lambda n: "instalado" if com_tag(n) in [com_tag(i) for i in inst] else f"NÃO instalado, rode: ollama pull {n}"
+    return R(f"Modelo rápido: {MODELO} ({estado(MODELO)}). Modelo grande: {MODELO_GRANDE} ({estado(MODELO_GRANDE)}). "
+             "O grande cuida de código, cartas, README, revisões e entrevista; se faltar, uso o rápido.")
+
+
 @rota(r"\b(?:trocar|mudar|outra)\s+(?:de\s+|a\s+)?voz\b")
 def _trocar_voz(m, t):
     return R("Troquei de voz. Esta é a minha nova voz.", ui={"voz": "trocar"})
@@ -2349,7 +2695,7 @@ def _git_msg(m, t):
     if not dif.strip():
         return R("Não há mudanças para commitar.")
     msg = ollama([{"role": "user", "content": dif}], "Escreva UMA linha de mensagem de commit em inglês (conventional commits, "
-                 "até 70 caracteres). Responda só a mensagem.", tokens=60, ctx=6144).strip().splitlines()[0].strip("`\" ")
+                 "até 70 caracteres). Responda só a mensagem.", tokens=60, ctx=6144, grande=True).strip().splitlines()[0].strip("`\" ")
     ESTADO["msg_commit"] = msg
     return R(f"Sugestão de mensagem: {msg}\nDiga: fazer commit (ou: fazer commit: outra mensagem).")
 
@@ -2370,7 +2716,7 @@ def _git_commit(m, t):
 def _git_revisar(m, t):
     dif = git("show", "HEAD", "--stat", "--patch")[:7000]
     return R(ollama([{"role": "user", "content": dif}], "Você é um revisor de código. Em português do Brasil, aponte em até 5 "
-                    "pontos curtos possíveis bugs, riscos e melhorias neste commit.", tokens=450, ctx=6144))
+                    "pontos curtos possíveis bugs, riscos e melhorias neste commit.", tokens=450, ctx=6144, grande=True))
 
 
 def comando_projeto():
@@ -2415,7 +2761,7 @@ def _explicar_erro(m, t):
     if not saida:
         return R("Ainda não rodei nada. Diga: rodar projeto.")
     return R(ollama([{"role": "user", "content": saida[-3500:]}], "Explique em português do Brasil, em até 5 frases curtas, "
-                    "o erro desta saída de terminal e como corrigir.", tokens=400, ctx=6144))
+                    "o erro desta saída de terminal e como corrigir.", tokens=400, ctx=6144, grande=True))
 
 
 @rota(r"\b(?:gerar|gere|criar|crie|escrever|escreva)\s+(?:um\s+)?readme\b")
@@ -2429,7 +2775,7 @@ def _readme(m, t):
         resumo += f"\n### {a.relative_to(raiz)}\n{a.read_text('utf-8', errors='replace')[:1000]}\n"
     texto = so_codigo(ollama([{"role": "user", "content": resumo}], "Escreva um README.md em português do Brasil para este projeto: "
                              "título, descrição, tecnologias, como instalar e rodar. Use só o que o código mostra. Responda só com o Markdown.",
-                             tokens=1200, ctx=6144))
+                             tokens=1200, ctx=6144, grande=True))
     ESTADO["pendente"] = {"caminho": raiz / "README.md", "conteudo": texto}
     return R("Preparei um README. Diga confirmar para salvar (se já existir, o antigo vira .bak) ou cancelar.\n" + bloco(texto))
 
@@ -2444,7 +2790,7 @@ def _testes(m, t):
         return R("Por enquanto gero testes para arquivos .py, .js e .ts.")
     texto = so_codigo(ollama([{"role": "user", "content": p.read_text("utf-8", errors="replace")[:7000]}],
                              f"Escreva testes unitários para este arquivo ({p.name}). Responda só com o código do arquivo de testes.",
-                             tokens=1500, ctx=8192))
+                             tokens=1500, ctx=8192, grande=True))
     ESTADO["pendente"] = {"caminho": destino, "conteudo": texto}
     return R(f"Preparei {destino.name}. Diga confirmar para salvar ou cancelar.\n" + bloco(texto))
 
@@ -2504,9 +2850,13 @@ def info_projeto():
 
 # ---- GitHub com token
 def gh(caminho_api, token=None):
-    tok = token or jl(GH_ARQ, {}).get("token")
+    cfg = jl(GH_ARQ, {})
+    tok = token or (revelar(cfg["token"]) if cfg.get("token") else None)
     if not tok:
         raise ValueError("Configure o GitHub antes: configurar github SEU_TOKEN")
+    if not token and not cfg["token"].startswith(("dpapi:", "texto:")):          # token antigo em texto puro: protege agora
+        cfg["token"] = proteger(tok)
+        js(GH_ARQ, cfg)
     return _http("https://api.github.com" + caminho_api, cab={"Authorization": "Bearer " + tok, "User-Agent": "Peter",
                                                               "Accept": "application/vnd.github+json"})
 
@@ -2517,8 +2867,8 @@ def _gh_configurar(m, t):
     st, d = gh("/user", token)
     if st != 200:
         return R(f"O GitHub recusou o token (erro {st}). Crie um em github.com/settings/tokens com permissões repo e notifications.")
-    js(GH_ARQ, {"token": token, "login": d.get("login")})
-    return R(f"GitHub conectado como {d.get('login')}. O token fica salvo só neste computador, na pasta .jarvis.")
+    js(GH_ARQ, {"token": proteger(token), "login": d.get("login")})
+    return R(f"GitHub conectado como {d.get('login')}. O token fica salvo (criptografado) só neste computador, na pasta .peter.")
 
 
 def _busca_github(q, vazio, rotulo):
@@ -2629,21 +2979,59 @@ def _gastos(m, t):
              "\n".join(f"{x['data'][8:]}/{x['data'][5:7]} - {brl(x['valor'])} - {x['desc']}" for x in sel[-8:]))
 
 
-# ---- hábitos
-HABITOS_NOMES = {"agua": "água", "pausa": "pausa", "alongamento": "alongamento"}
+# ---- hábitos (água, pausa, alongamento, musculação, corrida, creatina, ômega 3)
+HABITOS_INFO = {
+    "agua": {"nome": "água", "icone": "💧", "aviso": "Hora de beber água!", "intervalo": 120,
+             "feito": r"\b(?:bebi|tomei)\s+(?:um\s+)?(?:copo\s+(?:de\s+|d\s*)?)?agua\b", "lembrar": r"beber agua"},
+    "pausa": {"nome": "pausa", "icone": "☕", "aviso": "Hora de uma pausa!", "intervalo": 120,
+              "feito": r"\b(?:fiz|tirei)\s+(?:uma\s+)?pausa\b|\bdescansei\b", "lembrar": r"fazer pausas?"},
+    "alongamento": {"nome": "alongamento", "icone": "🧘", "aviso": "Hora de alongar!", "intervalo": 120,
+                    "feito": r"\bme alonguei\b|\bfiz (?:o\s+)?alongamento\b", "lembrar": r"alongar"},
+    "musculacao": {"nome": "musculação", "icone": "🏋️", "aviso": "Hora do treino de musculação!", "intervalo": None,
+                   "feito": r"\bmalhei\b|\btreinei\s+(?:hoje\s+)?(?:musculacao|peito|costas|pernas?|bracos?|ombros?)\b|"
+                            r"\bfiz\s+(?:o\s+|um\s+)?(?:treino\s+de\s+)?musculacao\b|\bfui\s+(?:a|na|para a|pra)\s+(?:musculacao|academia)\b|"
+                            r"\bfiz\s+(?:o\s+)?treino\s+de\s+(?:peito|costas|pernas?|bracos?|ombros?)\b",
+                   "lembrar": r"fazer musculacao|ir (?:a|na|para a|pra) (?:musculacao|academia)|treinar"},
+    "corrida": {"nome": "corrida", "icone": "🏃", "aviso": "Hora de correr!", "intervalo": None,
+                "feito": r"\bcorri\b|\bfiz\s+(?:uma\s+)?corrida\b|\bfui\s+correr\b|\bfiz\s+(?:o\s+)?treino\s+de\s+corrida\b",
+                "lembrar": r"correr|fazer (?:uma\s+)?corrida"},
+    "creatina": {"nome": "creatina", "icone": "💊", "aviso": "Hora de tomar a creatina!", "intervalo": None,
+                 "feito": r"\b(?:tomei|ja tomei)\s+(?:a\s+|minha\s+)?creatina\b", "lembrar": r"tomar (?:a\s+)?creatina"},
+    "omega3": {"nome": "ômega 3", "icone": "🐟", "aviso": "Hora de tomar o ômega 3!", "intervalo": None,
+               "feito": r"\b(?:tomei|ja tomei)\s+(?:o\s+|meu\s+|minha\s+)?omega\s*-?\s*(?:3|tres)\b",
+               "lembrar": r"tomar (?:o\s+)?omega\s*-?\s*(?:3|tres)"},
+}
+HABITOS_NOMES = {k: v["nome"] for k, v in HABITOS_INFO.items()}
+_PADRAO_HAB = r"(agua|pausas?|alongamento|musculacao|corrida|creatina|omega\s*-?\s*(?:3|tres))"
 
 
-def registrar_habito(h):
-    dados = jl(HABITOS, {"checkins": [], "lembretes": {}})
-    dados["checkins"].append({"h": h, "d": hoje_iso(), "hora": f"{datetime.now():%H:%M}"})
+def chave_habito(txt):
+    txt = _sem_acento(txt)
+    return "omega3" if txt.startswith("omega") else "pausa" if txt.startswith("pausa") else txt
+
+
+def dados_habitos():
+    return jl(HABITOS, {"checkins": [], "lembretes": {}})
+
+
+def feito_hoje(h, dados=None):
+    return [c for c in (dados or dados_habitos())["checkins"] if c["h"] == h and c["d"] == hoje_iso()]
+
+
+def registrar_habito(h, detalhe=""):
+    dados = dados_habitos()
+    antes = len(feito_hoje(h, dados))
+    dados["checkins"].append({"h": h, "d": hoje_iso(), "hora": f"{datetime.now():%H:%M}", "detalhe": detalhe})
     js(HABITOS, dados)
     if h == "pausa":
         ESTADO["ultima_pausa"] = time.time()
-    return R(f"Registrado: {HABITOS_NOMES[h]}. Sequência de {sequencia(h)} dia(s).")
+    extra = f" ({detalhe})" if detalhe else ""
+    repetido = f" Atenção: já havia {antes} registro(s) hoje." if antes else ""
+    return R(f"Registrado: {HABITOS_NOMES[h]}{extra}. Sequência de {sequencia(h)} dia(s).{repetido}")
 
 
 def sequencia(h):
-    dias = {c["d"] for c in jl(HABITOS, {"checkins": []})["checkins"] if c["h"] == h}
+    dias = {c["d"] for c in dados_habitos()["checkins"] if c["h"] == h}
     n, d = 0, 0
     while hoje_iso(-d) in dias or (d == 0 and hoje_iso(-1) in dias):
         if hoje_iso(-d) in dias:
@@ -2652,41 +3040,77 @@ def sequencia(h):
     return n
 
 
-@rota(r"\b(?:bebi|tomei)\s+(?:um\s+)?(?:copo\s+(?:de\s+|d\s*)?)?agua\b")
-def _h_agua(m, t):
-    return registrar_habito("agua")
+def _rota_habito(h, info):
+    @rota(info["feito"])
+    def _feito(m, t, h=h):
+        if re.match(r"^\s*(?:quantos|quantas|quanto|qual|quais)\b", _sem_acento(t)):          # consulta, tratada por outra rota
+            return None
+        if t.strip().endswith("?") or re.match(r"^\s*(?:sera que|eu ja)\b", _sem_acento(t)):    # pergunta, não registro
+            feitos = feito_hoje(h)
+            return R(f"Sim, você registrou {HABITOS_NOMES[h]} hoje às {feitos[-1]['hora']}." if feitos
+                     else f"Ainda não há registro de {HABITOS_NOMES[h]} hoje.")
+        km = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:km|quilometros?)", _sem_acento(t)) if h == "corrida" else None
+        return registrar_habito(h, f"{km.group(1)} km" if km else "")
 
 
-@rota(r"\b(?:fiz|tirei)\s+(?:uma\s+)?pausa\b|\bdescansei\b")
-def _h_pausa(m, t):
-    return registrar_habito("pausa")
+for _h, _i in HABITOS_INFO.items():
+    _rota_habito(_h, _i)
 
 
-@rota(r"\bme alonguei\b|\bfiz (?:o\s+)?alongamento\b")
-def _h_along(m, t):
-    return registrar_habito("alongamento")
+@rota(r"\b(?:meus habitos|como estao meus habitos|resumo dos habitos|habitos de hoje|o que falta hoje)\b")
+def _h_resumo(m, t):
+    linhas = []
+    for h, info in HABITOS_INFO.items():
+        feitos = feito_hoje(h)
+        linhas.append(f"{info['icone']} {info['nome']}: " + (f"feito às {feitos[-1]['hora']}" if feitos else "ainda não") + f" (sequência {sequencia(h)})")
+    return R("Seus hábitos de hoje:\n" + "\n".join(linhas))
 
 
-@rota(r"\bsequencia (?:de|da|do)\s+(agua|pausas?|alongamento)\b")
+@rota(r"\b(?:quantos treinos|quantas vezes (?:eu )?(?:treinei|fui (?:a|na) academia|corri)|treinos d[ao] semana|quantos km)\b")
+def _h_treinos(m, t):
+    desde = hoje_iso(-6)
+    cs = [c for c in dados_habitos()["checkins"] if c["d"] >= desde and c["h"] in ("musculacao", "corrida")]
+    mus, cor = sum(1 for c in cs if c["h"] == "musculacao"), [c for c in cs if c["h"] == "corrida"]
+    km = sum(float(c["detalhe"].split()[0].replace(",", ".")) for c in cor if c.get("detalhe", "").endswith("km"))
+    return R(f"Nos últimos 7 dias: {mus} treino(s) de musculação e {len(cor)} corrida(s)" + (f", somando {km:g} km." if km else "."))
+
+
+@rota(r"\bsequencia (?:de|da|do)\s+" + _PADRAO_HAB + r"\b")
 def _h_seq(m, t):
-    h = "pausa" if m.group(1).startswith("pausa") else m.group(1)
+    h = chave_habito(m.group(1))
     return R(f"Sua sequência de {HABITOS_NOMES[h]} é de {sequencia(h)} dia(s).")
 
 
-@rota(r"\blembre[- ]me\s+(?:de\s+)?(beber agua|fazer pausas?|alongar)(?:\s+a cada\s+(\d+)\s+(minutos?|horas?))?")
+_LEMBRAR = "|".join(f"(?P<{h}>{i['lembrar']})" for h, i in HABITOS_INFO.items())
+
+
+@rota(r"\blembre[- ]me\s+(?:de\s+)?(?:" + _LEMBRAR + r")(?P<resto>.*)")
 def _h_lembrete(m, t):
-    h = {"beber agua": "agua", "alongar": "alongamento"}.get(m.group(1), "pausa")
-    cada = int(m.group(2) or 120) * (60 if m.group(3) and m.group(3).startswith("hora") else 1)
-    dados = jl(HABITOS, {"checkins": [], "lembretes": {}})
-    dados["lembretes"][h] = {"cada": cada, "ultimo": time.time()}
+    h = next(k for k in HABITOS_INFO if m.group(k))
+    resto = m.group("resto")
+    dados = dados_habitos()
+    if cada := re.search(r"a cada\s+(\d+)\s+(minutos?|horas?)", resto):
+        dados["lembretes"][h] = {"cada": int(cada.group(1)) * (60 if cada.group(2).startswith("hora") else 1), "ultimo": time.time()}
+        msg = f"aviso de {HABITOS_NOMES[h]} a cada {dados['lembretes'][h]['cada']} minutos, entre 7h e 22h"
+    elif hora := re.search(r"\bas\s+(\d{1,2})(?:\s*(?:h|:)\s*(\d{2})?|\s*horas?)?\b", resto):
+        hh, mm = int(hora.group(1)), int(hora.group(2) or 0)
+        if hh > 23 or mm > 59:
+            return R("Não entendi o horário. Diga, por exemplo: todo dia às 8h.")
+        dados["lembretes"][h] = {"hora": f"{hh:02d}:{mm:02d}"}
+        msg = f"aviso de {HABITOS_NOMES[h]} todo dia às {hh:02d}:{mm:02d}, se você ainda não tiver registrado"
+    elif HABITOS_INFO[h]["intervalo"]:
+        dados["lembretes"][h] = {"cada": HABITOS_INFO[h]["intervalo"], "ultimo": time.time()}
+        msg = f"aviso de {HABITOS_NOMES[h]} a cada {HABITOS_INFO[h]['intervalo']} minutos, entre 7h e 22h"
+    else:
+        return R(f"A que horas? Diga, por exemplo: lembre-me de {m.group(h).strip()} todo dia às 8h.")
     js(HABITOS, dados)
-    return R(f"Combinado: aviso de {HABITOS_NOMES[h]} a cada {cada} minutos, entre 7h e 22h.")
+    return R(f"Combinado: {msg}.")
 
 
-@rota(r"\b(?:desativar|parar|cancelar)\s+(?:o\s+)?lembrete de (agua|pausa|alongamento)\b")
+@rota(r"\b(?:desativar|parar|cancelar)\s+(?:o\s+)?lembrete de\s+" + _PADRAO_HAB + r"\b")
 def _h_lembrete_off(m, t):
-    dados = jl(HABITOS, {"checkins": [], "lembretes": {}})
-    dados["lembretes"].pop(m.group(1), None)
+    dados = dados_habitos()
+    dados["lembretes"].pop(chave_habito(m.group(1)), None)
     js(HABITOS, dados)
     return R("Lembrete desativado.")
 
@@ -2735,7 +3159,7 @@ def _sistema_entrevista(tema):
 def _entrevista(m, t):
     tema = arg(m, t).strip(" .") if m.group(1) else "desenvolvimento full stack júnior"
     ESTADO["entrevista"] = {"tema": tema, "hist": []}
-    pergunta = ollama([{"role": "user", "content": "Comece a entrevista."}], _sistema_entrevista(tema), tokens=150)
+    pergunta = ollama([{"role": "user", "content": "Comece a entrevista."}], _sistema_entrevista(tema), tokens=150, grande=True)
     ESTADO["entrevista"]["hist"] = [{"role": "user", "content": "Comece a entrevista."}, {"role": "assistant", "content": pergunta}]
     return R(f"Entrevista de {tema} iniciada. Responda normalmente; diga: encerrar entrevista, para sair.\n{pergunta}")
 
@@ -2751,7 +3175,7 @@ def _entrevista_fim(m, t):
 def entrevista_resposta(t):
     e = ESTADO["entrevista"]
     e["hist"].append({"role": "user", "content": t})
-    resp = ollama(e["hist"][-10:], _sistema_entrevista(e["tema"]), tokens=250)
+    resp = ollama(e["hist"][-10:], _sistema_entrevista(e["tema"]), tokens=250, grande=True)
     e["hist"].append({"role": "assistant", "content": resp})
     return R(resp)
 
@@ -2861,8 +3285,8 @@ def _privacidade(m, t):
 
 @rota(r"\bdefinir senha falada\s*[:=]?\s+(.+)")
 def _senha(m, t):
-    salvar_pref(senha_hash=hashlib.sha256(_sem_acento(m.group(1).strip(" .")).encode()).hexdigest())
-    return R("Senha falada definida. Ela será pedida para ações sensíveis (desligar, reiniciar, commit). Dica: apague essa mensagem do histórico.")
+    salvar_pref(senha_hash=hash_senha(m.group(1).strip(" .")))
+    return R("Senha falada definida (guardada com criptografia, só o resumo). Ela será pedida para ações sensíveis: desligar, reiniciar e commit.")
 
 
 @rota(r"\bremover senha falada\b")
@@ -2918,12 +3342,21 @@ def verificar_alertas():
         if a_cada("chuva", 30) and chuva_proxima() >= 60 and time.time() - ESTADO.get("chuva_av", 0) > 3 * 3600:
             ESTADO["chuva_av"] = time.time()
             avisar(f"Pode chover em {CIDADE['nome']} nas próximas horas. Leve o guarda-chuva.", "alerta")
-        dados = jl(HABITOS, {"checkins": [], "lembretes": {}})
+        dados, mudou = dados_habitos(), False
         for h, cfg in dados["lembretes"].items():
-            if 7 <= agora.hour < 22 and time.time() - cfg["ultimo"] >= cfg["cada"] * 60:
-                cfg["ultimo"] = time.time()
-                js(HABITOS, dados)
-                avisar({"agua": "Hora de beber água!", "pausa": "Hora de uma pausa!", "alongamento": "Hora de alongar!"}[h], "habito")
+            info = HABITOS_INFO.get(h)
+            if not info:
+                continue
+            if "hora" in cfg:
+                alvo = datetime.combine(agora.date(), datetime.strptime(cfg["hora"], "%H:%M").time())
+                if 0 <= (agora - alvo).total_seconds() <= 3 * 3600 and not feito_hoje(h, dados) and cfg.get("avisado") != hoje_iso():
+                    cfg["avisado"], mudou = hoje_iso(), True
+                    avisar(info["aviso"], "habito")
+            elif 7 <= agora.hour < 22 and time.time() - cfg["ultimo"] >= cfg["cada"] * 60:
+                cfg["ultimo"], mudou = time.time(), True
+                avisar(info["aviso"], "habito")
+        if mudou:
+            js(HABITOS, dados)
     if a_cada("monitores", 5):
         mon = jl(MONITORES, {})
         for url, est in mon.items():
@@ -2943,6 +3376,7 @@ def agendador():
         try:
             verificar_alertas()
         except Exception as e:
+            LOG.exception("agendador")
             print("(agendador)", e)
         time.sleep(30)
 
@@ -2974,6 +3408,13 @@ def clima_atual():
         return info
     except Exception:
         return ESTADO.get("clima")
+
+
+def lista_habitos():
+    d = dados_habitos()
+    return [{"h": h, "nome": i["nome"], "icone": i["icone"], "hoje": bool(feito_hoje(h, d)), "seq": sequencia(h),
+             "lembrete": (d["lembretes"].get(h) or {}).get("hora") or ("a cada %d min" % d["lembretes"][h]["cada"] if h in d["lembretes"] else "")}
+            for h, i in HABITOS_INFO.items()]
 
 
 def produtividade():
@@ -3118,7 +3559,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(corpo)
 
+    def _ok(self, escrita=False):
+        host = (self.headers.get("Host") or "").lower()
+        if host not in (f"127.0.0.1:{PORTA}", f"localhost:{PORTA}"):          # bloqueia DNS rebinding
+            return False
+        if escrita:                                                           # bloqueia páginas de fora enviando comandos
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self.headers.get("X-Peter") == TOKEN_SESSAO or q.get("t") == [TOKEN_SESSAO]
+        return True
+
     def do_GET(self):
+        if not self._ok():
+            return self.send_error(403)
         rota = urllib.parse.urlparse(self.path)
         if rota.path == "/callback":
             msg = html.escape(spotify_callback(urllib.parse.parse_qs(rota.query)))
@@ -3128,6 +3580,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.enviar(montar_briefing())
         if rota.path == "/api/avisos":
             return self.enviar(pegar_avisos())
+        if rota.path == "/api/config":
+            return self.enviar(config_atual())
+        if rota.path == "/api/habitos":
+            return self.enviar(lista_habitos())
         if rota.path == "/api/clima":
             return self.enviar(clima_atual() or {})
         if rota.path == "/api/produtividade":
@@ -3145,9 +3601,23 @@ class Handler(BaseHTTPRequestHandler):
         self.enviar(HTML, "text/html")
 
     def do_POST(self):
+        if not self._ok(True):
+            return self.send_error(403)
+        self.path = urllib.parse.urlparse(self.path).path
         dados = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path == "/api/chat":
             return responder_stream(self, dados) if dados.get("stream") else self.enviar(responder(dados))
+        if self.path == "/api/habito" and dados.get("h") in HABITOS_INFO:
+            h = dados["h"]
+            if feito_hoje(h):                                  # clicar de novo desfaz o registro de hoje
+                d = dados_habitos()
+                d["checkins"] = [c for c in d["checkins"] if not (c["h"] == h and c["d"] == hoje_iso())]
+                js(HABITOS, d)
+            else:
+                registrar_habito(h)
+            return self.enviar(lista_habitos())
+        if self.path == "/api/config":
+            return self.enviar(salvar_config(dados))
         if self.path == "/api/ping":
             JANELA["ping"], JANELA["fechar_em"] = time.time(), None
             return self.enviar({"ok": True})
@@ -3173,11 +3643,75 @@ class Handler(BaseHTTPRequestHandler):
         self.enviar(t)
 
     def do_DELETE(self):
+        if not self._ok(True):
+            return self.send_error(403)
         t = ler()
         if (m := re.fullmatch(r"/api/tarefas/(\d+)", self.path)) and int(m.group(1)) < len(t):
             t.pop(int(m.group(1)))
             gravar(t)
         self.enviar(t)
+
+
+def geocodificar(nome):
+    st, d = _http("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({"name": nome, "count": 1, "language": "pt"}))
+    r = (d.get("results") or [None])[0] if st == 200 and isinstance(d, dict) else None
+    return {"nome": r["name"], "lat": r["latitude"], "lon": r["longitude"]} if r else None
+
+
+def config_atual():
+    return {"usuario": USUARIO, "cidade": CIDADE["nome"], "tema": TEMA, "voz_tom": VOZ_TOM, "voz_velocidade": VOZ_VELOCIDADE,
+            "espera_ms": ESPERA_FALA_MS, "modelo_rapido": MODELO, "modelo_grande": MODELO_GRANDE, "chat_grande": bool(CHAT_GRANDE),
+            "interpretar_ia": bool(INTERPRETAR_COM_IA), "fechar_ollama": bool(FECHAR_OLLAMA), "fechar_janela": bool(FECHAR_JANELA)}
+
+
+def salvar_config(d):
+    """Valida e salva as configurações. Retorna o que foi salvo e o que só vale depois de reiniciar."""
+    ok = {"usuario": lambda v: isinstance(v, str) and 1 <= len(v.strip()) <= 40,
+          "tema": lambda v: v in ("tech", "peter"),
+          "voz_tom": lambda v: isinstance(v, (int, float)) and 0.5 <= v <= 2.0,
+          "voz_velocidade": lambda v: isinstance(v, (int, float)) and 0.5 <= v <= 2.0,
+          "espera_ms": lambda v: isinstance(v, int) and 800 <= v <= 8000,
+          "modelo_rapido": lambda v: isinstance(v, str) and re.fullmatch(r"[\w.:/-]{1,60}", v),
+          "modelo_grande": lambda v: isinstance(v, str) and re.fullmatch(r"[\w.:/-]{1,60}", v),
+          "chat_grande": lambda v: isinstance(v, bool), "interpretar_ia": lambda v: isinstance(v, bool),
+          "fechar_ollama": lambda v: isinstance(v, bool), "fechar_janela": lambda v: isinstance(v, bool)}
+    cfg = jl(CONFIG_ARQ, {})
+    salvos, invalidos = [], []
+    for chave, valido in ok.items():
+        if chave in d:
+            if valido(d[chave]):
+                cfg[chave] = d[chave].strip() if isinstance(d[chave], str) else d[chave]
+                salvos.append(chave)
+            else:
+                invalidos.append(chave)
+    cidade = str(d.get("cidade", "")).strip()
+    if cidade and cidade.lower() != CIDADE["nome"].lower():
+        if geo := geocodificar(cidade):
+            cfg["cidade"] = geo
+            salvos.append("cidade")
+            ESTADO.pop("clima", None)
+        else:
+            invalidos.append("cidade")
+    js(CONFIG_ARQ, cfg)
+    aplicar_config()
+    return {"ok": not invalidos, "salvos": salvos, "invalidos": invalidos, "reiniciar": [c for c in salvos if c in SO_NO_REINICIO],
+            "config": config_atual()}
+
+
+def modelos_instalados():
+    try:
+        with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as r:
+            return [m["name"] for m in json.loads(r.read()).get("models", [])]
+    except Exception:
+        return None
+
+
+def modelos_faltando():
+    inst = modelos_instalados()
+    if inst is None:
+        return None
+    com_tag = lambda n: n if ":" in n else n + ":latest"
+    return [m for m in dict.fromkeys([MODELO, MODELO_GRANDE]) if com_tag(m) not in [com_tag(i) for i in inst]]
 
 
 def garantir_ollama():
@@ -3212,8 +3746,13 @@ def garantir_ollama():
             print("O Ollama não respondeu. Abra o programa Ollama pelo menu Iniciar.")
             return
     print("Ollama pronto. Carregando o modelo na memória...")
+    falta = modelos_faltando() or []
+    for nome in falta:
+        print(f"Modelo {nome} não instalado. Rode: ollama pull {nome}")
+    if MODELO_GRANDE in falta and MODELO not in falta:
+        avisar(f"O modelo grande ({MODELO_GRANDE}) ainda não está instalado, então uso o rápido. Para instalar: ollama pull {MODELO_GRANDE}", "alerta")
     try:
-        ollama([{"role": "user", "content": "oi"}], "Responda apenas: ok", tokens=1)
+        ollama([{"role": "user", "content": "oi"}], "Responda apenas: ok", tokens=1, grande=CHAT_GRANDE and MODELO_GRANDE not in falta)
         print(f"Modelo carregado. Pode falar com o {NOME}!")
     except urllib.error.HTTPError:
         print(f"O modelo {MODELO} não está baixado. Rode: ollama pull {MODELO}")
@@ -3222,7 +3761,7 @@ def garantir_ollama():
 
 
 def abrir_janela():
-    """Abre o Jarvis em janela própria (Edge/Chrome) com microfone e voz liberados."""
+    """Abre o Peter em janela própria (Edge/Chrome) com microfone e voz liberados."""
     url = f"http://localhost:{PORTA}"
     pf, pf86, local = (os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"))
     candidatos = [(pf86, "Microsoft/Edge/Application/msedge.exe"), (pf, "Microsoft/Edge/Application/msedge.exe"),
@@ -3239,7 +3778,8 @@ def abrir_janela():
 
 
 if __name__ == "__main__":
-    print(f"JARVIS v2 rodando em http://localhost:{PORTA}  (Ctrl+C para sair)")
+    LOG.info("Peter iniciado")
+    print(f"PETER rodando em http://localhost:{PORTA}  (Ctrl+C para sair)")
     if HORA_TESTE is not None:
         print(f"*** MODO TESTE: fingindo que são {HORA_TESTE}h para o briefing e as saudações ***")
     threading.Thread(target=garantir_ollama, daemon=True).start()
