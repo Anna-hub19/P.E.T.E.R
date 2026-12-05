@@ -1435,22 +1435,32 @@ def saudacao(periodo, hora):
     return base + extra
 
 
+def chuva_agora(d):
+    """Chance de chuva da hora atual (como o Google mostra). Se a hora não vier, usa o máximo do dia."""
+    try:
+        return d["hourly"]["precipitation_probability"][int(d["current"]["time"][11:13])] or 0
+    except (KeyError, IndexError, ValueError, TypeError):
+        return d["daily"]["precipitation_probability_max"][0] or 0
+
+
 def previsao():
     """Previsão de hoje para a cidade configurada (Open-Meteo, sem chave). None se falhar."""
     try:
         status, d = _http("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
             "latitude": CIDADE["lat"], "longitude": CIDADE["lon"], "timezone": "auto", "forecast_days": 1,
             "current": "temperature_2m,weather_code",
+            "hourly": "precipitation_probability",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"}))
         if status != 200 or not isinstance(d, dict):
             return None
         atual, dia = d["current"], d["daily"]
-        chuva = dia["precipitation_probability_max"][0] or 0
+        chuva_dia = dia["precipitation_probability_max"][0] or 0
+        chuva = chuva_agora(d)
         texto = (f"Em {CIDADE['nome']} agora faz {round(atual['temperature_2m'])} graus, "
                  f"{CODIGOS_TEMPO.get(atual['weather_code'], 'tempo variável')}. Hoje a máxima é de "
                  f"{round(dia['temperature_2m_max'][0])} e a mínima de {round(dia['temperature_2m_min'][0])} graus, "
-                 f"com {chuva}% de chance de chuva.")
-        return texto + (" Leve o guarda-chuva." if chuva >= 50 else "")
+                 f"com {chuva}% de chance de chuva agora e até {chuva_dia}% ao longo do dia.")
+        return texto + (" Leve o guarda-chuva." if chuva_dia >= 50 else "")
     except Exception:
         return None
 
@@ -3490,13 +3500,14 @@ def clima_atual():
         st, d = _http("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
             "latitude": CIDADE["lat"], "longitude": CIDADE["lon"], "timezone": "auto", "forecast_days": 1,
             "current": "temperature_2m,weather_code,is_day",
+            "hourly": "precipitation_probability",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max"}))
         if st != 200 or not isinstance(d, dict):
             return ESTADO.get("clima")
         c, dia = d["current"], d["daily"]
         info = {"cidade": CIDADE["nome"], "temp": round(c["temperature_2m"]), "desc": CODIGOS_TEMPO.get(c["weather_code"], "tempo variável"),
                 "tipo": tipo_clima(c["weather_code"]), "noite": not c.get("is_day", 1), "max": round(dia["temperature_2m_max"][0]),
-                "min": round(dia["temperature_2m_min"][0]), "chuva": dia["precipitation_probability_max"][0] or 0}
+                "min": round(dia["temperature_2m_min"][0]), "chuva": chuva_agora(d)}
         ESTADO["clima"], ESTADO["clima_t"] = info, time.time()
         return info
     except Exception:
