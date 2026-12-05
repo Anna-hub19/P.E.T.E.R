@@ -253,9 +253,9 @@ function ouvir(){if(!SR){bolha("Seu navegador não suporta voz. Use Chrome ou Ed
  rec.onerror=()=>{ouvindo=false;set()};rec.start()}
 async function carregar(){const t=await(await fetch("/api/tarefas")).json();
  $("#lista").innerHTML=t.length?t.map((x,i)=>'<div class="t'+(x.feita?" f":"")+'"><input type="checkbox" '+(x.feita?"checked":"")+
- ' onchange="alt('+i+')"><span>'+esc(x.texto)+'</span><button onclick="del('+i+')">✕</button></div>').join(""):
+ ' onchange="alternarTarefa('+i+')"><span>'+esc(x.texto)+'</span><button onclick="del('+i+')">✕</button></div>').join(""):
  '<p style="color:var(--mudo);padding:6px 0">Nenhuma tarefa ainda.</p>'}
-window.alt=async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()};
+window.alternarTarefa=async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()};
 window.del=async i=>{await fetch("/api/tarefas/"+i,{method:"DELETE"});carregar()};
 function foco(min){clearInterval(timer);if(!min){$("#tempo").textContent="00:00";return}
  let s=min*60;const mostra=()=>$("#tempo").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");

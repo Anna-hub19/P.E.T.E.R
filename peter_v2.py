@@ -125,7 +125,7 @@ SITES = {"github": "https://github.com", "linkedin": "https://www.linkedin.com/j
          "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
          "stack overflow": "https://stackoverflow.com", "claude": "https://claude.ai",
          "chatgpt": "https://chatgpt.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com/",
-         "netflix": "https://www.netflix.com/browse"}
+         "netflix": "https://www.netflix.com/browse", "gran cursos": "https://www.grancursosonline.com.br/aluno/espaco/meus-cursos"}
 APENAS_SITE = ["whatsapp", "netflix"]   # não tenho o aplicativo: abre sempre o site
 ALIAS_SITES = {"whatsapp": ["whats app", "whatsap", "watsapp", "uatsapp", "zap zap", "zapzap", "zap"],
                "youtube": ["you tube"], "linkedin": ["linked in"], "github": ["git hub"], "chatgpt": ["chat gpt"],
@@ -301,9 +301,9 @@ function ouvir(){if(!SR){bolha("Seu navegador não suporta voz. Use Chrome ou Ed
  rec.onerror=()=>{ouvindo=false;set()};rec.start()}
 async function carregar(){const t=await(await fetch("/api/tarefas")).json();
  $("#lista").innerHTML=t.length?t.map((x,i)=>'<div class="t'+(x.feita?" f":"")+'"><input type="checkbox" '+(x.feita?"checked":"")+
- ' onchange="alt('+i+')"><span>'+esc(x.texto)+'</span><button onclick="del('+i+')">✕</button></div>').join(""):
+ ' onchange="alternarTarefa('+i+')"><span>'+esc(x.texto)+'</span><button onclick="del('+i+')">✕</button></div>').join(""):
  '<p style="color:var(--mudo);padding:6px 0">Nenhuma tarefa ainda.</p>'}
-window.alt=async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()};
+window.alternarTarefa=async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()};
 window.del=async i=>{await fetch("/api/tarefas/"+i,{method:"DELETE"});carregar()};
 function foco(min){clearInterval(timer);if(!min){$("#tempo").textContent="00:00";return}
  let s=min*60;const mostra=()=>$("#tempo").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
@@ -451,11 +451,12 @@ EXTRA_JS = r"""
   if(dia&&dia!==hoje)carregar();dia=hoje}
  tick();setInterval(tick,10000);
 })();
+window.alternarTarefa=window.alternarTarefa||(async i=>{await fetch("/api/tarefas/"+i+"/alternar",{method:"POST"});carregar()});
 carregar=async function(){
  try{const r=await(await fetch("/api/tarefas")).json(),t=r.hoje||[];
   $("#titulo-tarefas").textContent="Tarefas de hoje · "+new Date().toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit"});
-  $("#lista").innerHTML=(t.length?t.map(x=>'<div class="t'+(x.feita?" f":"")+'"><input type="checkbox" '+(x.feita?"checked":"")+
-   ' onchange="alt('+x.id+')"><span>'+(x.hora?'<b class="hr">'+x.hora+"</b> ":"")+esc(x.texto)+
+  $("#lista").innerHTML=(t.length?t.map(x=>'<div class="t'+(x.feita?" f":"")+(x.atrasada?" atrasada":"")+'"><input type="checkbox" '+(x.feita?"checked":"")+
+   ' onchange="alternarTarefa('+x.id+')"><span>'+(x.atrasada?'<b class="atr" title="Não foi concluída no dia '+x.data.slice(8,10)+"/"+x.data.slice(5,7)+'">pendente · '+x.data.slice(8,10)+"/"+x.data.slice(5,7)+"</b> ":"")+(x.hora?'<b class="hr">'+x.hora+"</b> ":"")+esc(x.texto)+
    '</span><button onclick="del('+x.id+')">✕</button></div>').join(""):
    '<p style="color:var(--mudo);padding:6px 0">Nada para hoje. 🎉</p>')+
    (r.outras?'<p class="outras">+'+r.outras+" em outros dias</p>":"")}catch(e){}};
@@ -617,7 +618,7 @@ function htmlProd(p){const max=Math.max(1,...p.dias.map(d=>d.tarefas));
  document.querySelector("aside").children[0].after(ch);
  async function habs(acao){try{const r=await(await fetch(acao?"/api/habito":"/api/habitos",acao?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({h:acao})}:undefined)).json();
   $("#habs").innerHTML=r.map(x=>'<button class="chip hab'+(x.hoje?" on":"")+'" data-h="'+x.h+'" title="'+esc(x.lembrete?"lembrete: "+x.lembrete:"clique para registrar ou desfazer")+'">'+x.icone+" "+esc(x.nome)+(x.seq?" · "+x.seq:"")+"</button>").join("")}catch(e){}}
- $("#habs").addEventListener("click",e=>{const b=e.target.closest("[data-h]");if(b)habs(b.dataset.h)});
+ $("#habs").addEventListener("click",e=>{const b=e.target.closest("[data-h]");if(b)habs(b.dataset.h).then(()=>carregar())});
  habs();setInterval(()=>habs(),60000);window.atualizarHabitos=()=>habs();
 })();
 (function(){
@@ -647,7 +648,7 @@ def _hud():
         f"<line x1='{200 + 172 * math.cos(a):.1f}' y1='{200 + 172 * math.sin(a):.1f}' "
         f"x2='{200 + (184 if i % 3 else 190) * math.cos(a):.1f}' y2='{200 + (184 if i % 3 else 190) * math.sin(a):.1f}' stroke-width='1.5'/>"
         for i, a in enumerate(k * math.pi / 36 for k in range(72)))
-    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400' fill='none' stroke='#00e5ff'>"
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400' fill='none' stroke='#2dbcff'>"
            "<circle cx='200' cy='200' r='196' stroke-width='1' stroke-dasharray='2 7'/>" + ticks +
            "<circle cx='200' cy='200' r='160' stroke-width='3' stroke-dasharray='70 22 10 22'/>"
            "<circle cx='200' cy='200' r='128' stroke-width='1'/>"
@@ -656,58 +657,135 @@ def _hud():
     return "data:image/svg+xml," + urllib.parse.quote(svg)
 
 
+def _reator():
+    """Três camadas SVG do anel central do HUD (externa e média giram, o núcleo fica parado), como data URIs."""
+    def uri(corpo):
+        svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600' fill='none' stroke='#2dbcff'>" + corpo + "</svg>"
+        return "data:image/svg+xml," + urllib.parse.quote(svg)
+
+    def marcas(n, r0, r1, r2, cada, larg=1.5):
+        out = ""
+        for i in range(n):
+            a = i * 2 * math.pi / n
+            r = r2 if i % cada == 0 else r1
+            out += (f"<line x1='{300 + r0 * math.cos(a):.1f}' y1='{300 + r0 * math.sin(a):.1f}' "
+                    f"x2='{300 + r * math.cos(a):.1f}' y2='{300 + r * math.sin(a):.1f}' stroke-width='{larg}'/>")
+        return out
+
+    externa = (marcas(120, 268, 280, 290, 5) +
+               "<circle cx='300' cy='300' r='294' stroke-width='1.5' stroke-dasharray='1 7'/>"
+               "<circle cx='300' cy='300' r='250' stroke-width='4' stroke-dasharray='150 30 20 30 60 30' opacity='.85'/>"
+               "<circle cx='300' cy='300' r='236' stroke-width='1' opacity='.7'/>")
+    media = ("<circle cx='300' cy='300' r='212' stroke-width='1'/>"
+             "<circle cx='300' cy='300' r='196' stroke-width='10' stroke-dasharray='3 5' opacity='.8'/>"
+             "<circle cx='300' cy='300' r='170' stroke-width='6' stroke-dasharray='220 80 90 80 140 80' opacity='.7'/>"
+             "<circle cx='300' cy='300' r='150' stroke-width='1' stroke-dasharray='2 4'/>")
+    nucleo = ("<path d='M18 300H150M450 300H582M300 18V150M300 450V582' stroke-width='1' opacity='.6'/>"
+              "<circle cx='300' cy='300' r='122' stroke-width='2'/>"
+              "<circle cx='300' cy='300' r='98' stroke-width='9' stroke-dasharray='6 3'/>"
+              "<circle cx='300' cy='300' r='72' stroke-width='3'/>"
+              "<circle cx='300' cy='300' r='54' stroke-width='1' stroke-dasharray='4 3'/>"
+              "<circle cx='300' cy='300' r='38' fill='#2dbcff' fill-opacity='.22' stroke-width='2'/>"
+              "<path d='M300 292V266M307 304L329 317M293 304L271 317' stroke-width='4' stroke-linecap='round'/>"
+              "<circle cx='300' cy='300' r='7' fill='#2dbcff'/>"
+              "<polygon points='300,4 309,22 291,22' fill='#2dbcff'/>")
+    return uri(externa), uri(media), uri(nucleo)
+
+
 TEMA_TECH_CSS = """
-:root{--bg:#02060f;--card:#071426;--borda:#0f3b57;--azul:#00e5ff;--ok:#00ff9d;--ouro:#ffb300;--txt:#dff6ff;--mudo:#6f95ad;--rubro:#00e5ff;--azulesc:#0a4f7a}
-body{background:linear-gradient(#00e5ff0b 1px,transparent 1px) 0 0/44px 44px,linear-gradient(90deg,#00e5ff0b 1px,transparent 1px) 0 0/44px 44px,
- radial-gradient(1000px 600px at 12% -10%,#0a3a5f77,transparent 60%),radial-gradient(900px 600px at 100% 110%,#5b2bff33,transparent 60%),var(--bg)}
-body::before,body::after{content:"";position:fixed;width:600px;height:600px;pointer-events:none;z-index:0;opacity:.2;transform:none;
+:root{--bg:#010612;--card:#041a36;--borda:#0d5a9c;--azul:#2dbcff;--ok:#2dffb0;--ouro:#ffb300;--txt:#cfeaff;--mudo:#5f97c8;--rubro:#2dbcff;--azulesc:#0a4f9a}
+body{font-family:Bahnschrift,"Segoe UI",system-ui,sans-serif;background:
+ radial-gradient(780px 540px at 36% 54%,#0b4a9060,transparent 72%),radial-gradient(640px 460px at 100% 0,#0a58b033,transparent 70%),
+ radial-gradient(640px 460px at 0 100%,#0a58b02b,transparent 70%),var(--bg)}
+body::before,body::after{content:"";position:fixed;width:520px;height:520px;pointer-events:none;z-index:0;opacity:.3;transform:none;
  background:url("__HUD__") center/contain no-repeat}
-body::before{top:-250px;left:-250px;right:auto;bottom:auto;animation:gira 140s linear infinite reverse}
-body::after{right:-230px;bottom:-230px;left:auto;top:auto;animation:gira 100s linear infinite}
-header{border-bottom:1px solid #00e5ff55;box-shadow:0 2px 22px #00e5ff26;background:linear-gradient(90deg,#00e5ff16,transparent 55%)}
-h1{font:600 20px "Cascadia Mono",Consolas,monospace;letter-spacing:.45em;color:var(--azul);text-shadow:0 0 14px #00e5ffcc;transform:none}
-.chip{border:1px solid #00e5ff66;color:var(--azul);border-radius:0;background:#00e5ff0d;font:600 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;
+body::before{top:-220px;left:-220px;right:auto;bottom:auto;animation:gira 140s linear infinite reverse}
+body::after{right:-200px;bottom:-200px;left:auto;top:auto;animation:gira 100s linear infinite}
+/* régua numerada no topo, anel central e dock circular (só enfeite) */
+.regua{display:flex;justify-content:space-between;align-items:flex-end;padding:3px 16px 2px;position:relative;z-index:1;
+ font:600 10.5px "Cascadia Mono",Consolas,monospace;letter-spacing:.04em;color:var(--azul);text-shadow:0 0 8px #2dbcffaa;
+ border-bottom:1px solid #2dbcff33;background:linear-gradient(#2dbcff1c,transparent)}
+.regua span{opacity:.92}
+.reator{position:fixed;left:calc(50% - 164px);top:calc(50% + 8px);width:min(76vh,780px);aspect-ratio:1;transform:translate(-50%,-50%);pointer-events:none;z-index:0;
+ opacity:.5;filter:drop-shadow(0 0 7px #2dbcff77)}
+.reator i{position:absolute;inset:0;background:center/contain no-repeat}
+.reator .r1{background-image:url("__R1__");animation:gira 170s linear infinite}
+.reator .r2{background-image:url("__R2__");animation:gira 80s linear infinite reverse}
+.reator .r3{background-image:url("__R3__")}
+.dock{display:flex;justify-content:center;align-items:center;gap:clamp(14px,5vw,76px);padding:7px 0 9px;position:relative;z-index:1;
+ border-top:1px solid #2dbcff33;background:linear-gradient(transparent,#2dbcff16)}
+.dock i{position:relative;display:block;width:40px;height:40px;border-radius:50%;border:2px solid var(--azul);pointer-events:none;
+ box-shadow:0 0 14px #2dbcff77,inset 0 0 10px #2dbcff55}
+.dock i::before{content:"";position:absolute;inset:4px;border-radius:50%;border:2px dashed #2dbcff99}
+.dock i::after{content:"";position:absolute;inset:12px;background:var(--azul);box-shadow:0 0 8px var(--azul)}
+.dock i:nth-child(1)::after{border-radius:50%;background:conic-gradient(var(--azul) 0 40deg,transparent 40deg 120deg,var(--azul) 120deg 160deg,transparent 160deg 240deg,var(--azul) 240deg 280deg,transparent 280deg)}
+.dock i:nth-child(2)::after{inset:10px;border-radius:50%;background:none;border:3px solid var(--azul);border-top-color:transparent}
+.dock i:nth-child(3)::after{inset:9px;border-radius:50%;background:repeating-conic-gradient(var(--azul) 0 12deg,transparent 12deg 30deg);
+ -webkit-mask:radial-gradient(circle,transparent 28%,#000 30%);mask:radial-gradient(circle,transparent 28%,#000 30%)}
+.dock i:nth-child(4)::after{inset:8px 9px 10px;clip-path:polygon(50% 0,100% 100%,50% 70%,0 100%)}
+.dock i:nth-child(5)::after{inset:9px;opacity:.85;clip-path:polygon(25% 5%,75% 5%,100% 50%,75% 95%,25% 95%,0 50%)}
+.dock i:nth-child(6)::after{inset:9px;clip-path:polygon(0 0,45% 50%,0 100%,0 85%,25% 50%,0 15%,0 0,100% 0,55% 50%,100% 100%,100% 85%,75% 50%,100% 15%,100% 0)}
+.dock i:nth-child(7)::after{inset:8px;border-radius:50%;background:radial-gradient(circle,var(--azul) 0 28%,transparent 31% 52%,var(--azul) 55% 72%,transparent 75%)}
+header{border-bottom:1px solid #2dbcff66;box-shadow:0 4px 26px #2dbcff22;background:linear-gradient(90deg,#2dbcff1f,transparent 60%)}
+header::after{content:"";position:absolute;left:50%;bottom:-2px;width:280px;height:3px;transform:translateX(-50%);background:var(--azul);
+ box-shadow:0 0 14px var(--azul);clip-path:polygon(0 0,100% 0,93% 100%,7% 100%);pointer-events:none}
+h1{font:700 22px Bahnschrift,"Cascadia Mono",Consolas,monospace;letter-spacing:.5em;color:#e8f8ff;transform:none;
+ text-shadow:0 0 6px #2dbcff,0 0 22px #2dbcffcc,0 0 44px #0a7be0}
+.chip{border:1px solid #2dbcff77;color:var(--azul);border-radius:0;background:#2dbcff10;font:600 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.14em;
  clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
-.chip:hover{background:#00e5ff2b;color:#fff;border-color:var(--azul);transform:none}
-.chip.on{background:var(--azul);color:#001018;border-color:var(--azul);box-shadow:none}
-.card{position:relative;background:#071426d9;backdrop-filter:blur(8px);border:1px solid #00e5ff33;border-radius:2px;box-shadow:0 0 24px #00e5ff1c,inset 0 0 28px #00e5ff0b}
-.card::before,.card::after,.brief::before,.brief::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--azul);pointer-events:none}
+.chip:hover{background:#2dbcff30;color:#fff;border-color:var(--azul);transform:none}
+.chip.on{background:linear-gradient(#45c8ff,#1a98ee);color:#00101c;border-color:var(--azul);box-shadow:none}
+.chip.hab.on::after{content:"✓";margin-left:6px}
+.card{position:relative;background:linear-gradient(180deg,#05244a99,#020f22a6);backdrop-filter:blur(6px);border:1px solid #2dbcff44;border-radius:2px;
+ box-shadow:0 0 22px #1486ff2b,inset 0 0 30px #0a63c033}
+.card::before,.card::after,.brief::before,.brief::after{content:"";position:absolute;width:16px;height:16px;border:2px solid var(--azul);pointer-events:none;
+ filter:drop-shadow(0 0 4px var(--azul))}
 .card::before,.brief::before{top:-1px;left:-1px;border-right:0;border-bottom:0}
 .card::after,.brief::after{bottom:-1px;right:-1px;border-left:0;border-top:0}
-h2{font:600 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.32em;color:var(--azul);text-shadow:0 0 8px #00e5ff88}
-.m{border-radius:2px;border:1px solid #0f3b57;box-shadow:none}
-.m.u{background:#0a2a44;border-color:#00e5ff;box-shadow:0 0 14px #00e5ff33;color:#fff}
-.m.j{background:#071426d9;border:1px solid #0f3b57;border-left:3px solid var(--azul)}
-.m pre{border:1px solid #0f3b57;background:#02060f;color:#7df3ff}
-.m a{color:#59e9ff}
-.brief{position:relative;background:#071426d9;backdrop-filter:blur(8px);border:1px solid #00e5ff44;border-radius:2px;box-shadow:0 0 26px #00e5ff22,inset 0 0 30px #00e5ff0b}
-.brief-h{font:600 12px "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;color:var(--azul);text-shadow:0 0 10px #00e5ff88}
-.brief-i{border-top:1px solid #00e5ff22}
-.brief-i b{font:600 10px "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;color:var(--azul);opacity:.8}
-.orb{border:2px solid var(--azul);background:radial-gradient(circle,#ffffff 0,#b8f8ff 12%,var(--azul) 26%,#04526b 62%,#02101a 100%);
- box-shadow:0 0 0 3px #00e5ff33,0 0 34px #00e5ffaa,inset 0 0 22px #00e5ff77}
-.orb::before{content:"";position:absolute;inset:9px;border-radius:50%;border:2px dotted #00e5ffbb;animation:gira 7s linear infinite reverse}
-.orb::after{border:2px dashed #00e5ff66}
-.orb.ouvindo{border-color:var(--ok);background:radial-gradient(circle,#fff 0,#c9ffe6 12%,var(--ok) 26%,#006b45 62%,#021a10 100%);box-shadow:0 0 0 3px #00ff9d44,0 0 44px #00ff9dcc,inset 0 0 22px #00ff9d77}
+h2{display:flex;align-items:center;gap:10px;font:600 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;color:var(--azul);text-shadow:0 0 8px #2dbcff99}
+h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,#2dbcff99,transparent)}
+.m{border-radius:2px;border:1px solid #0d4f8a;box-shadow:none}
+.m.u{background:linear-gradient(135deg,#0b4f95,#06284f);border-color:var(--azul);box-shadow:0 0 14px #2dbcff44;color:#fff}
+.m.j{background:#031328db;border:1px solid #0d4f8a;border-left:3px solid var(--azul)}
+.m pre{border:1px solid #0d4f8a;background:#010a18;color:#8fe3ff}
+.m a{color:#5fd0ff}
+.brief{position:relative;background:#031328db;backdrop-filter:blur(6px);border:1px solid #2dbcff55;border-radius:2px;box-shadow:0 0 26px #2dbcff26,inset 0 0 30px #0a63c033}
+.brief-h{font:600 12px "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;color:var(--azul);text-shadow:0 0 10px #2dbcff99}
+.brief-i{border-top:1px solid #2dbcff26}
+.brief-i b{font:600 10px "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;color:var(--azul);opacity:.85}
+.orb{border:2px solid var(--azul);background:radial-gradient(circle,#ffffff 0,#c8f3ff 10%,var(--azul) 26%,#0a5f9e 58%,#020d1c 100%);
+ box-shadow:0 0 0 3px #2dbcff33,0 0 0 7px #010a18,0 0 0 8px #2dbcff77,0 0 36px #2dbcffaa,inset 0 0 22px #2dbcff77}
+.orb::before{content:"";position:absolute;inset:9px;border-radius:50%;border:2px dotted #bff0ffcc;animation:gira 7s linear infinite reverse}
+.orb::after{border:2px dashed #2dbcff77}
+.orb.ouvindo{border-color:var(--ok);background:radial-gradient(circle,#fff 0,#c9ffe6 12%,var(--ok) 26%,#006b45 62%,#021a10 100%);box-shadow:0 0 0 3px #2dffb044,0 0 44px #2dffb0cc,inset 0 0 22px #2dffb077}
 .orb.pensando{border-color:var(--ouro);background:radial-gradient(circle,#fff 0,#ffe2a1 12%,var(--ouro) 26%,#6b4a00 62%,#1a1002 100%);box-shadow:0 0 0 3px #ffb30044,0 0 34px #ffb300aa}
 .orb.pensando::after{border-color:var(--ouro)}
 .orb.falando{border-color:#b388ff;background:radial-gradient(circle,#fff 0,#e3d4ff 12%,#b388ff 26%,#40258a 62%,#0e0620 100%);box-shadow:0 0 0 3px #b388ff44,0 0 44px #b388ffcc}
-.entrada{border:1px solid #00e5ff55;border-radius:2px;background:#071426d9}
-.entrada:focus-within{border-color:var(--azul);box-shadow:0 0 16px #00e5ff44}
-.btn{background:var(--azul);color:#001018;border:0;border-radius:2px;font:700 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.16em}
-.btn.web{background:transparent;color:var(--mudo);border:1px solid #00e5ff44}
-.btn.web.on{background:#00e5ff22;color:var(--azul);border-color:var(--azul)}
-.t input[type=checkbox]{accent-color:var(--azul)}
-.t{border-bottom:1px solid #0f3b57}
+.entrada{border:1px solid #2dbcff66;border-radius:2px;background:#03142bcc}
+.entrada:focus-within{border-color:var(--azul);box-shadow:0 0 16px #2dbcff55}
+.btn{background:linear-gradient(#45c8ff,#1a98ee);color:#00101c;border:0;border-radius:2px;font:700 11px "Cascadia Mono",Consolas,monospace;letter-spacing:.16em}
+.btn.web{background:transparent;color:var(--mudo);border:1px solid #2dbcff55}
+.btn.web.on{background:#2dbcff26;color:var(--azul);border-color:var(--azul)}
+.t{border-bottom:1px solid #0d4f8a}
+.t input[type=checkbox]{-webkit-appearance:none;appearance:none;position:relative;cursor:pointer;border:1.5px solid var(--azul);border-radius:2px;background:#2dbcff12}
+.t input[type=checkbox]:checked{background:var(--azul);box-shadow:0 0 8px #2dbcffaa}
+.t input[type=checkbox]:checked::after{content:"";position:absolute;left:4px;top:0;width:4px;height:9px;border:solid #00101c;border-width:0 2px 2px 0;transform:rotate(45deg)}
 #relogio{border-left:2px solid var(--azul)}
-#relogio b{font:500 28px "Cascadia Mono",Consolas,monospace;font-style:normal;color:var(--azul);text-shadow:0 0 16px #00e5ffbb}
+#relogio b{font:500 28px "Cascadia Mono",Consolas,monospace;font-style:normal;color:var(--azul);text-shadow:0 0 16px #2dbcffbb}
 #relogio span{font-family:"Cascadia Mono",Consolas,monospace;font-size:11px;letter-spacing:.08em}
 .hr{color:var(--azul);font:600 13px "Cascadia Mono",Consolas,monospace}
-.dica p:first-child{font:600 24px "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;color:#fff;text-shadow:0 0 16px #00e5ff}
-input::placeholder{color:#4f7890}
-::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:#00e5ff44}::-webkit-scrollbar-track{background:transparent}
+.dica p:first-child{font:600 24px Bahnschrift,"Cascadia Mono",Consolas,monospace;letter-spacing:.12em;color:#fff;text-shadow:0 0 16px var(--azul);transform:none}
+.bar{background:#2dbcff1a}.bar i{background:linear-gradient(90deg,#0a6fd0,var(--azul));box-shadow:0 0 8px #2dbcff88}
+.grafico .barra{background:#2dbcff12}.grafico .barra i{background:linear-gradient(var(--azul),#0a4f9a)}
+.grafico .col.hoje .barra{outline:1px solid var(--azul);box-shadow:0 0 10px #2dbcff66}
+.painel{border:1px solid #2dbcff55;box-shadow:0 0 40px #2dbcff33}
+input::placeholder{color:#4a7ea6}
+::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:#2dbcff55}::-webkit-scrollbar-track{background:transparent}
+@media(max-width:820px){.reator{left:50%}.dock{display:none}}
+@media(max-height:620px){.dock{display:none}}
 """
-TEMA_TECH_CSS = TEMA_TECH_CSS.replace("__HUD__", _hud())
+_R1, _R2, _R3 = _reator()
+TEMA_TECH_CSS = TEMA_TECH_CSS.replace("__HUD__", _hud()).replace("__R1__", _R1).replace("__R2__", _R2).replace("__R3__", _R3)
 
 
 def _teia(cx, cy, a0, a1, n, aneis, comp, caixa, cor="white", larg=1.3):
@@ -770,6 +848,8 @@ input::placeholder{color:#6f7db0}
 #relogio span::first-letter{text-transform:uppercase}
 .hr{color:var(--rubro);font:italic 900 14px Impact,"Arial Black",sans-serif;margin-right:4px}
 .outras{color:var(--mudo);font-size:12px;margin-top:8px}
+.atr{display:inline-block;margin-right:6px;padding:0 6px;border:1px solid #ffb30099;border-radius:2px;background:#ffb30018;color:var(--ouro);font:600 10px Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;vertical-align:1px}
+.t.atrasada span{color:#ffd9a0}
 .brief{align-self:stretch;background:#0b1430;border:2px solid var(--rubro);border-radius:12px;padding:14px 16px;animation:subir .3s}
 .brief-h{font:italic 900 14px Impact,"Arial Black",sans-serif;letter-spacing:2px;color:var(--rubro);margin-bottom:6px;display:flex;align-items:center;gap:8px;text-transform:uppercase}
 .brief-i{padding:8px 0;border-top:1px solid #ffffff14}
@@ -829,6 +909,11 @@ body.priv .t span,body.priv .m,body.priv .brief,body.priv #proj,body.priv #relog
 TEMA_CSS = (TEMA_CSS.replace("__TEIA__", _teia(0, 0, 0, math.pi / 2, 8, (55, 115, 185, 265, 355), 440, 440))
             .replace("__ORB__", _teia(50, 50, 0, 2 * math.pi, 10, (13, 25, 37, 48), 50, 100, cor="black", larg=1.6)))
 HTML = HTML.replace("</head>", "<style>" + TEMA_CSS + (TEMA_TECH_CSS if TEMA == "tech" else "") + "</style></head>")
+if TEMA == "tech":
+    _regua = "".join(f"<span>{n:02d}</span>" for n in range(1, 31))
+    HTML = HTML.replace("<body>", "<body><div class=\"regua\" aria-hidden=\"true\">" + _regua + "</div>"
+                        "<div class=\"reator\" aria-hidden=\"true\"><i class=\"r1\"></i><i class=\"r2\"></i><i class=\"r3\"></i></div>", 1)
+    HTML = HTML.replace("</main>", "</main><div class=\"dock\" aria-hidden=\"true\">" + "<i></i>" * 7 + "</div>", 1)
 HTML = re.sub(r'<div class="card"><h2>Foco</h2>.*?</div>\s*<div class="row">.*?</div></div>', "", HTML, flags=re.S)
 HTML = HTML.replace('<button class="chip" data-s="Foco de 25 minutos">Modo foco</button>', "")
 HTML = re.sub(r'if\(m=n\.match\(/foco \(\?:de \)\?\(\\d\+\)/\)\)\{.*?\}\n', "", HTML)
@@ -1091,8 +1176,10 @@ def interpretar_tarefa(texto):
     return (limpo.strip(" ,.;:-") or original), data.isoformat(), hora
 
 
-def tarefas_do_dia(dia=None):
-    """Tarefas do dia (padrão: hoje), na ordem mostrada na tela, com o número (id) de cada uma."""
+def tarefas_do_dia(dia=None, atrasadas=True):
+    """Tarefas do dia (padrão: hoje), na ordem mostrada na tela, com o número (id) de cada uma.
+    Ao olhar para hoje, tarefas de dias anteriores que ficaram sem concluir aparecem junto, com atrasada=True,
+    até serem concluídas (as que você concluir hoje continuam na lista, riscadas, até virar o dia)."""
     hoje = f"{datetime.now():%Y-%m-%d}"
     t = ler()
     if any("data" not in x for x in t):          # tarefas antigas, de antes das datas
@@ -1100,9 +1187,16 @@ def tarefas_do_dia(dia=None):
             x.setdefault("data", hoje)
             x.setdefault("hora", "")
         gravar(t)
-    itens = [dict(x, id=i) for i, x in enumerate(t) if x["data"] == (dia or hoje)]
-    itens.sort(key=lambda x: (x["feita"], x.get("hora") or "99:99"))
-    return itens, sum(1 for x in t if x["data"] != hoje and not x["feita"])
+    alvo = dia or hoje
+    itens = []
+    for i, x in enumerate(t):
+        if x["data"] == alvo:
+            itens.append(dict(x, id=i, atrasada=False))
+        elif atrasadas and alvo == hoje and x["data"] < hoje and (not x["feita"] or x.get("concluida") == hoje):
+            itens.append(dict(x, id=i, atrasada=not x["feita"]))
+    itens.sort(key=lambda x: (x["feita"], not x["atrasada"], x["data"], x.get("hora") or "99:99"))
+    mostradas = {x["id"] for x in itens}
+    return itens, sum(1 for i, x in enumerate(t) if i not in mostradas and not x["feita"])
 
 
 def quando(data_iso, hora=""):
@@ -1113,14 +1207,13 @@ def quando(data_iso, hora=""):
 
 
 def listar_tarefas(dia=None):
-    itens, _ = tarefas_do_dia(dia)
+    itens, outras = tarefas_do_dia(dia)
     hoje = f"{datetime.now():%Y-%m-%d}"
-    outras = sum(1 for x in ler() if x["data"] != (dia or hoje) and not x["feita"])
     rotulo = "hoje" if not dia or dia == hoje else quando(dia)
     pendentes = [x for x in itens if not x["feita"]]
     if not itens:
         return R(f"Você não tem tarefas para {rotulo}." + (f" Há {outras} em outros dias." if outras else ""))
-    partes = [f"{n}: {x['texto']}" + (f" às {x['hora']}" if x.get("hora") else "") + (" (feita)" if x["feita"] else "")
+    partes = [f"{n}: {x['texto']}" + (f" às {x['hora']}" if x.get("hora") else "") + (f" (pendente de {x['data'][8:10]}/{x['data'][5:7]})" if x.get("atrasada") else "") + (" (feita)" if x["feita"] else "")
               for n, x in enumerate(itens, 1)]
     return R(f"Para {rotulo} você tem {len(pendentes)} pendente{'s' if len(pendentes) != 1 else ''}. " + ". ".join(partes)
              + ("." + (f" Há mais {outras} em outros dias." if outras else "")))
@@ -3320,7 +3413,7 @@ def a_cada(chave, minutos):
 def verificar_alertas():
     agora = datetime.now()
     av = ESTADO.setdefault("avisados", set())
-    for x in tarefas_do_dia()[0]:
+    for x in tarefas_do_dia(atrasadas=False)[0]:
         if x["feita"] or not x.get("hora"):
             continue
         faltam = (datetime.combine(agora.date(), datetime.strptime(x["hora"], "%H:%M").time()) - agora).total_seconds() / 60
