@@ -48,8 +48,8 @@ except ImportError:
         DDGS = None
 
 OLLAMA = "http://localhost:11434"
-MODELO = "qwen3.5:2b"          # modelo RÁPIDO: comandos, resumos curtos, conversa leve
-MODELO_GRANDE = "qwen3.5:4b"   # modelo GRANDE: código, cartas, README, revisões, entrevista (ollama pull qwen3.5:4b)
+MODELO = "qwen3.5:4b"          # igual ao MODELO_GRANDE: o Peter usa um único modelo (o maior) para tudo
+MODELO_GRANDE = "qwen3.5:4b"   # ÚNICO modelo usado em tudo (ollama pull qwen3.5:4b). Para trocar: mude aqui ou em ⚙ > Modelo do Ollama
 CHAT_GRANDE = True             # no modo Código do chat, usa o modelo grande
 INTERPRETAR_COM_IA = True      # entende frases livres de ação usando o modelo (com cuidado)
 PORTA = 5055
@@ -61,11 +61,18 @@ APELIDOS = ["peter", "péter", "pêter", "piter", "pitter", "piiter", "pieter", 
             "piterá", "píter ia", "peter ia", "piti", "pitero", "petero"]   # como o reconhecimento de voz costuma escrever o nome
 FONETICA = ["piter", "peter"]   # base do reconhecimento aproximado do nome (aceita variações de 1 letra)
 NOME_FALA = "Píter"             # como a voz deve pronunciar o nome
-VOZES_MASCULINAS = ["antonio", "donato", "humberto", "fabio", "julio", "daniel", "ricardo"]   # português (Edge: "Antonio" é a mais natural)
+VOZES_MASCULINAS = ["microsoft daniel", "daniel", "antonio", "donato", "humberto", "fabio", "julio", "ricardo"]   # prioriza Microsoft Daniel instalado no Windows
 VOZES_MASCULINAS_EN = ["guy", "andrew", "davis", "jason", "tony", "eric", "brian", "christopher", "david", "mark"]   # modo inglês
 VOZES_FEMININAS = "francisca|thalita|maria|luciana|heloisa|vitoria|leila|helena|yara|manuela|brenda|giovanna|fernanda|camila|raquel|elza|valentina|google|zira|jenny|aria|samantha"
 FECHAR_OLLAMA = True            # ao fechar o Peter, fecha também o Ollama (ponha False se usa o Ollama em outros programas)
-FECHAR_JANELA = True            # ao fechar o Peter, encerra também o Edge do Peter
+VOZ_ONLINE = True
+VOZ_ONLINE_PT = "pt-BR-AntonioNeural"            # Microsoft Daniel é selecionado entre as vozes disponíveis no navegador
+VOZ_ONLINE_EN = "en-US-GuyNeural"   # modo inglês
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
+FECHAR_JANELA = True            # ao fechar o Peter, encerra também a janela (Chrome) do Peter
 VOZ_VELOCIDADE = 1.05           # 1 = normal
 VOZ_TOM = 1.06                  # um pouco mais agudo = voz mais jovem (use 1 para o tom original)
 ESPERA_FALA_MS = 2300           # silêncio (em ms) esperado antes de enviar o que você falou; aumente se ainda cortar frases longas
@@ -105,8 +112,10 @@ def aplicar_config():
             globals()[nome] = cfg[chave]
     if isinstance(cfg.get("cidade"), dict) and {"nome", "lat", "lon"} <= set(cfg["cidade"]):
         globals()["CIDADE"] = cfg["cidade"]
+    globals()["MODELO"] = globals()["MODELO_GRANDE"]          # um único modelo para tudo
 
 
+MODELO = MODELO_GRANDE
 aplicar_config()
 
 LOG = logging.getLogger("peter")           # registro de erros em ~/.peter/peter.log (diga: mostrar log)
@@ -354,27 +363,59 @@ function retomar(){if(escuta&&!pausa&&recW){try{recW.start()}catch(e){}}}
 function pausar(){pausa=true;if(recW){try{recW.stop()}catch(e){}}}
 const VOZ_M=__VOZ_M__,VOZ_M_EN=__VOZ_M_EN__,VOZ_F=/__VOZ_F__/i,VOZ_VEL=__VOZ_VEL__,VOZ_TOM=__VOZ_TOM__;
 function vozesLingua(){const L=window.__lang==="en"?"en":"pt";return speechSynthesis.getVoices().filter(v=>v.lang.startsWith(L))}
-function vozesMasc(){const vs=vozesLingua(),pref=window.__lang==="en"?VOZ_M_EN:VOZ_M,out=[];
+function vozesMasc(){
+ const vs=vozesLingua(),pref=window.__lang==="en"?VOZ_M_EN:VOZ_M,out=[];
+ // A voz Microsoft Daniel é identificada pelo nome completo retornado pelo Chrome.
+ if(window.__lang!=="en"){
+  const daniel=vs.find(v=>norm(v.name).includes("microsoft daniel")&&v.lang.toLowerCase()==="pt-br");
+  if(daniel)out.push(daniel);
+ }
  for(const n of pref)vs.filter(v=>norm(v.name).includes(n)&&!out.includes(v)).forEach(v=>out.push(v));
  vs.filter(v=>!VOZ_F.test(norm(v.name))&&!out.includes(v)).sort((a,b)=>(b.lang==="pt-BR"||b.lang==="en-US")-(a.lang==="pt-BR"||a.lang==="en-US")).forEach(v=>out.push(v));
- return out}
+ return out
+}
 let vozFixa={},vozesOk=false;
-function escolherVoz(){const L=window.__lang==="en"?"en":"pt",ms=vozesMasc();let salvo=null;try{salvo=localStorage.getItem("peterVoz_"+L)}catch(e){}
- let v=ms.find(x=>x.name===(salvo||vozFixa[L]));
- if(!v){v=ms[0]||vozesLingua()[0]||null;if(v)vozFixa[L]=v.name}
- return v}
-function vozesProntas(){return new Promise(res=>{if(vozesOk)return res();let ok=false;
- const f=()=>{if(!ok){ok=true;vozesOk=true;res()}};speechSynthesis.addEventListener("voiceschanged",f,{once:true});
- setTimeout(f,speechSynthesis.getVoices().length?900:2500)})}
+// Na primeira inicialização desta versão, define Microsoft Daniel como voz padrão em português.
+// A migração ocorre apenas uma vez; depois, o comando "trocar de voz" pode salvar outra preferência.
+try{if(localStorage.getItem("peterVozDanielMigrada")!=="1"){
+ localStorage.setItem("peterVoz_pt","Microsoft Daniel - Portuguese (Brazil)");
+ localStorage.setItem("peterVozDanielMigrada","1");
+}}catch(e){}
+function escolherVoz(){
+ const L=window.__lang==="en"?"en":"pt",ms=vozesMasc();let salvo=null;
+ try{salvo=localStorage.getItem("peterVoz_"+L)}catch(e){}
+ // Prioriza a preferência salva; se ela não existir mais, usa Microsoft Daniel.
+ let v=ms.find(x=>salvo&&norm(x.name)===norm(salvo));
+ if(!v&&L==="pt")v=ms.find(x=>norm(x.name).includes("microsoft daniel")&&x.lang.toLowerCase()==="pt-br");
+ if(!v)v=ms[0]||vozesLingua()[0]||null;
+ if(v)vozFixa[L]=v.name;
+ return v
+}
+function vozesProntas(){return new Promise(res=>{
+ if(vozesOk&&speechSynthesis.getVoices().length)return res();
+ let tentativas=0,finalizado=false;
+ const concluir=()=>{if(finalizado)return;finalizado=true;vozesOk=speechSynthesis.getVoices().length>0;res()};
+ const verificar=()=>{if(speechSynthesis.getVoices().length){concluir();return}
+  if(++tentativas>=50){concluir();return}setTimeout(verificar,100)};
+ speechSynthesis.addEventListener("voiceschanged",concluir,{once:true});
+ verificar();
+})}
 function falarLongo(txt){const s=txt.replace(/```[\s\S]*?```/g," O código está na tela. ").replace(/[*#`_>]/g,"").trim();if(!s){set();return}
  try{speechSynthesis.cancel()}catch(e){}
  const partes=s.match(/[^.!?…\n]+[.!?…]*\s*/g)||[s],grupos=[];let atual="";
  for(const p of partes){if((atual+p).length>220&&atual){grupos.push(atual);atual=p}else atual+=p}
  if(atual.trim())grupos.push(atual);
  window.__streamFim=true;_set("falando","Falando...");grupos.forEach(g=>falarParte(g))}
-vozesProntas().then(()=>{const pref=window.__lang==="en"?VOZ_M_EN:VOZ_M;
- if(!vozesLingua().some(v=>pref.some(n=>norm(v.name).includes(n))))
-  setTimeout(()=>bolha("Não encontrei uma voz masculina em português neste navegador. Abra o Peter no Microsoft Edge (voz Antonio) ou instale uma voz masculina em Configurações > Hora e idioma > Fala.","j"),2500)});
+vozesProntas().then(()=>{
+ // Não exibe falso alerta quando o Chrome demora para carregar speechSynthesis.getVoices().
+ const disponiveis=speechSynthesis.getVoices();
+ const daniel=disponiveis.find(v=>norm(v.name).includes("microsoft daniel")&&v.lang.toLowerCase()==="pt-br");
+ if(daniel&&window.__lang!=="en"){
+  try{if(!localStorage.getItem("peterVoz_pt"))localStorage.setItem("peterVoz_pt",daniel.name)}catch(e){}
+ }else if(!window.__TTS_ONLINE&&window.__lang!=="en"&&!disponiveis.some(v=>v.lang.toLowerCase()==="pt-br")){
+  setTimeout(()=>bolha("O navegador ainda não disponibilizou vozes em português. Feche e abra a janela do P.E.T.E.R. novamente.","j"),1000)
+ }
+});
 const FON=__FONETICA__;
 function lev(a,b){const d=[];for(let i=0;i<=a.length;i++)d[i]=[i];for(let j=1;j<=b.length;j++)d[0][j]=j;
  for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
@@ -561,9 +602,9 @@ setInterval(pollAvisos,3000);try{Notification.requestPermission()}catch(e){}
  const CAMPOS=[["usuario","Como o Peter te chama","text",""],["cidade","Cidade (previsão do tempo)","text","a latitude e a longitude são buscadas sozinhas"],
   ["tema","Tema","select","tech|peter"],["voz_tom","Tom da voz","number","0.5 a 2 (1 = normal; mais alto = mais jovem)"],["voz_velocidade","Velocidade da voz","number","0.5 a 2"],
   ["espera_ms","Espera ao falar (ms)","number","silêncio antes de enviar; aumente se cortar frases longas"],
-  ["modelo_rapido","Modelo rápido","text","comandos e conversa leve"],["modelo_grande","Modelo grande","text","código, cartas, README, entrevista"],
+  ["modelo_grande","Modelo do Ollama","text","usado em tudo (comandos, conversa, código, cartas, entrevista)"],
   ["chat_grande","Usar o modelo grande no modo Código","check",""],["interpretar_ia","Entender frases livres com IA","check",""],
-  ["fechar_ollama","Fechar o Ollama ao fechar o Peter","check",""],["fechar_janela","Fechar o Edge do Peter ao sair","check",""]];
+  ["fechar_ollama","Fechar o Ollama ao fechar o Peter","check",""],["fechar_janela","Fechar a janela do Peter (Chrome) ao sair","check",""]];
  bCf.onclick=async()=>{let c={};try{c=await(await fetch("/api/config")).json()}catch(e){}
   ov2.querySelector(".corpo").innerHTML='<h3>Configurações</h3>'+CAMPOS.map(([k,n,t,d])=>'<div class="campo"><label for="cf_'+k+'">'+n+"</label>"+
    (t==="select"?'<select id="cf_'+k+'">'+d.split("|").map(o=>"<option"+(c[k]===o?" selected":"")+">"+o+"</option>").join("")+"</select>":
@@ -639,7 +680,34 @@ ESCUTA_JS = (ESCUTA_JS.replace("__ATIVA__", "|".join(sorted(APELIDOS, key=len, r
              .replace("__FONETICA__", json.dumps(FONETICA)).replace("__NOME_FALA__", NOME_FALA).replace("__ESPERA__", str(ESPERA_FALA_MS)).replace("__VOZ_M_EN__", json.dumps(VOZES_MASCULINAS_EN))
              .replace("__VOZ_M__", json.dumps(VOZES_MASCULINAS)).replace("__VOZ_F__", VOZES_FEMININAS)
              .replace("__VOZ_VEL__", str(VOZ_VELOCIDADE)).replace("__VOZ_TOM__", str(VOZ_TOM)))
-HTML = HTML.replace("</script></body></html>", ESCUTA_JS + EXTRA_JS + "</script></body></html>")
+TTS_JS = r"""
+/* ----- voz online (Antonio): fala via servidor; se falhar, usa a voz do navegador ----- */
+(function(){
+ if(!window.__TTS_ONLINE||!window.speechSynthesis)return;
+ const ss=window.speechSynthesis,P=Object.getPrototypeOf(ss),nat={speak:ss.speak.bind(ss),cancel:ss.cancel.bind(ss)};
+ const natFala=Object.getOwnPropertyDescriptor(P,"speaking").get.bind(ss),natPend=Object.getOwnPropertyDescriptor(P,"pending").get.bind(ss);
+ let fila=[],atual=null,gen=0,audio=null,desligado=false;
+ const ev=(u,n)=>{try{if(typeof u[n]==="function")u[n]({})}catch(e){}};
+ function buscar(u){if(u.__p)return u.__p;const en=String(u.lang||"").startsWith("en"),ac=new AbortController(),t=setTimeout(()=>ac.abort(),20000);
+  u.__p=fetch("/api/tts",{method:"POST",signal:ac.signal,headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({texto:u.text,lang:en?"en":"pt",rate:u.rate,pitch:u.pitch})})
+   .then(r=>{clearTimeout(t);if(!r.ok)throw new Error("tts");return r.blob()}).then(b=>URL.createObjectURL(b));
+  return u.__p}
+ function reserva(){desligado=true;setTimeout(()=>{desligado=false},60000);const resto=[atual].concat(fila).filter(Boolean);atual=null;fila=[];resto.forEach(x=>nat.speak(x))}
+ function proximo(){if(atual||!fila.length)return;const u=fila.shift(),meu=gen;atual=u;
+  if(fila[0])buscar(fila[0]).catch(()=>{});
+  buscar(u).then(url=>{if(meu!==gen){URL.revokeObjectURL(url);return}
+   const a=new Audio(url);audio=a;a.onplay=()=>ev(u,"onstart");
+   const fim=()=>{URL.revokeObjectURL(url);if(meu!==gen)return;audio=null;atual=null;ev(u,"onend");proximo()};
+   a.onended=fim;a.onerror=fim;a.play().catch(fim)
+  }).catch(()=>{if(meu===gen)reserva()})}
+ ss.speak=function(u){if(desligado)return nat.speak(u);fila.push(u);proximo()};
+ ss.cancel=function(){gen++;fila=[];atual=null;if(audio){try{audio.pause()}catch(e){}audio=null}nat.cancel()};
+ Object.defineProperty(ss,"speaking",{configurable:true,get:()=>!!atual||fila.length>0||natFala()});
+ Object.defineProperty(ss,"pending",{configurable:true,get:()=>fila.length>0||natPend()});
+})();
+"""
+HTML = HTML.replace("</script></body></html>", ESCUTA_JS + EXTRA_JS + "window.__TTS_ONLINE=" + ("true" if (VOZ_ONLINE and edge_tts) else "false") + ";" + TTS_JS + "</script></body></html>")
 
 # 3) visual: tema inspirado no Peter Parker (vermelho e azul, teia, quadrinhos) e sem o modo foco
 def _hud():
@@ -2577,8 +2645,7 @@ def _modelos(m, t):
         return R("Não consegui falar com o Ollama para listar os modelos.")
     com_tag = lambda n: n if ":" in n else n + ":latest"
     estado = lambda n: "instalado" if com_tag(n) in [com_tag(i) for i in inst] else f"NÃO instalado, rode: ollama pull {n}"
-    return R(f"Modelo rápido: {MODELO} ({estado(MODELO)}). Modelo grande: {MODELO_GRANDE} ({estado(MODELO_GRANDE)}). "
-             "O grande cuida de código, cartas, README, revisões e entrevista; se faltar, uso o rápido.")
+    return R(f"Uso um único modelo para tudo: {MODELO_GRANDE} ({estado(MODELO_GRANDE)}).")
 
 
 @rota(r"\b(?:trocar|mudar|outra)\s+(?:de\s+|a\s+)?voz\b")
@@ -3595,7 +3662,7 @@ JANELA = {"ping": 0.0, "fechar_em": None, "proc": None}
 
 
 def matar_janela():
-    """Fecha o Edge do Peter (o processo que abrimos e qualquer processo que use o perfil do Peter)."""
+    """Fecha a janela do Peter (o processo que abrimos e qualquer processo que use o perfil do Peter)."""
     try:
         ps("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + str(PASTA / "perfil").replace("'", "''") +
            "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }", timeout=15)
@@ -3731,6 +3798,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/abrir":
             url = str(dados.get("url", ""))
             return self.enviar({"ok": url.startswith(("http://", "https://")) and abrir_url(url)})
+        if self.path == "/api/tts":
+            audio = None if prefs().get("privacidade") else tts_online(str(dados.get("texto", "")), dados.get("lang", "pt"), dados.get("rate", 1), dados.get("pitch", 1))
+            if not audio:
+                return self.send_error(503)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
+            return
         if self.path == "/api/ditar":
             return self.enviar({"ok": colar_texto(dados.get("texto", ""))})
         t = ler()
@@ -3864,13 +3941,39 @@ def garantir_ollama():
         print(f"Não consegui carregar o modelo: {e}")
 
 
+def tts_online(texto, lang="pt", rate=1.0, pitch=1.0):
+    """Gera áudio neural via Edge TTS quando VOZ_ONLINE estiver ativado."""
+    if not (VOZ_ONLINE and edge_tts) or not texto.strip():
+        return None
+    import asyncio
+    try:
+        r = max(-50, min(100, round((float(rate) - 1) * 100)))
+        p = max(-40, min(40, round((float(pitch) - 1) * 30)))
+    except (TypeError, ValueError):
+        r, p = 0, 0
+
+    async def baixar():
+        com = edge_tts.Communicate(texto[:1200], VOZ_ONLINE_EN if lang == "en" else VOZ_ONLINE_PT, rate=f"{r:+d}%", pitch=f"{p:+d}Hz")
+        audio = bytearray()
+        async for parte in com.stream():
+            if parte["type"] == "audio":
+                audio += parte["data"]
+        return bytes(audio)
+
+    try:
+        return asyncio.run(asyncio.wait_for(baixar(), 15)) or None
+    except Exception as e:
+        LOG.warning("voz online falhou: %s", e)
+        return None
+
+
 def abrir_janela():
-    """Abre o Peter em janela própria (Edge/Chrome) com microfone e voz liberados."""
+    """Abre o Peter em janela própria do Chrome (Edge só se o Chrome não estiver instalado), com microfone e voz liberados."""
     url = f"http://localhost:{PORTA}"
     pf, pf86, local = (os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"))
-    candidatos = [(pf86, "Microsoft/Edge/Application/msedge.exe"), (pf, "Microsoft/Edge/Application/msedge.exe"),
-                  (pf, "Google/Chrome/Application/chrome.exe"), (pf86, "Google/Chrome/Application/chrome.exe"),
-                  (local, "Google/Chrome/Application/chrome.exe")]
+    candidatos = [(pf, "Google/Chrome/Application/chrome.exe"), (pf86, "Google/Chrome/Application/chrome.exe"),
+                  (local, "Google/Chrome/Application/chrome.exe"),
+                  (pf86, "Microsoft/Edge/Application/msedge.exe"), (pf, "Microsoft/Edge/Application/msedge.exe")]   # Edge só se não houver Chrome
     for base, rel in candidatos:
         exe = Path(base) / rel if base else None
         if exe and exe.exists():
@@ -3886,6 +3989,8 @@ if __name__ == "__main__":
     print(f"PETER rodando em http://localhost:{PORTA}  (Ctrl+C para sair)")
     if HORA_TESTE is not None:
         print(f"*** MODO TESTE: fingindo que são {HORA_TESTE}h para o briefing e as saudações ***")
+    if VOZ_ONLINE and not edge_tts:
+        print("A voz online está ativada, mas edge-tts não está instalado. Rode: pip install edge-tts")
     threading.Thread(target=garantir_ollama, daemon=True).start()
     threading.Thread(target=apps_iniciar, daemon=True).start()
     threading.Thread(target=agendador, daemon=True).start()
