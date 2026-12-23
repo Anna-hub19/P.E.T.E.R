@@ -3717,6 +3717,187 @@ def _encerrar(m, t):
     return R(f"Até logo, {USUARIO}! Estou fechando tudo.")
 
 
+# ======================================================================
+# GOOGLE AGENDA (somente leitura)
+# ======================================================================
+AGENDA_TOKEN = PASTA / "agenda_token.json"
+AGENDA_API = "https://www.googleapis.com/calendar/v3"
+AJUDA_AGENDA = """Para conectar o Google Agenda (só na primeira vez):
+1. Em console.cloud.google.com crie um projeto e ative a Google Calendar API.
+2. Em Google Auth Platform, preencha o nome do app e o seu e-mail, com público Externo.
+3. Em Público-alvo, clique em Publicar app (no modo de teste o login vence em 7 dias).
+4. Em Clientes, crie um cliente do tipo App para computador e baixe o arquivo JSON.
+5. Deixe o arquivo client_secret_....json na pasta Downloads e digite aqui: conectar agenda
+Se aparecer o aviso de app não verificado, clique em Avançado e continue (o app é seu)."""
+
+
+def agenda_iniciar_login():
+    achados = sorted((Path.home() / "Downloads").glob("**/client_secret*.json"), key=lambda a: a.stat().st_mtime, reverse=True)
+    if not achados:
+        return R("Não achei o arquivo client_secret na pasta Downloads.\n" + bloco(AJUDA_AGENDA))
+    try:
+        c = json.loads(achados[0].read_text("utf-8"))["installed"]
+        cliente, segredo = c["client_id"], c["client_secret"]
+    except (ValueError, KeyError):
+        return R("Esse JSON não é de um cliente do tipo App para computador. Digite: ajuda agenda")
+    verificador = secrets.token_urlsafe(64)
+    desafio = base64.urlsafe_b64encode(hashlib.sha256(verificador.encode()).digest()).rstrip(b"=").decode()
+    estado = secrets.token_urlsafe(12)
+    ESTADO["agenda_login"] = {"verificador": verificador, "estado": estado, "client_id": cliente, "client_secret": segredo}
+    abrir_url("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": cliente, "response_type": "code", "redirect_uri": f"http://127.0.0.1:{PORTA}/agenda/callback",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly", "access_type": "offline", "prompt": "consent",
+        "code_challenge_method": "S256", "code_challenge": desafio, "state": estado}))
+    return R("Abri o navegador para você autorizar o Peter a ler a sua agenda. Depois de aceitar, volte aqui.")
+
+
+def agenda_callback(params):
+    login = ESTADO.get("agenda_login")
+    if not login or params.get("state", [""])[0] != login["estado"]:
+        return "Login inválido ou expirado. Volte ao Peter e digite: conectar agenda"
+    if "error" in params:
+        return "O Google não autorizou: " + params["error"][0]
+    status, d = _http("https://oauth2.googleapis.com/token", dados={
+        "grant_type": "authorization_code", "code": params.get("code", [""])[0],
+        "redirect_uri": f"http://127.0.0.1:{PORTA}/agenda/callback", "client_id": login["client_id"],
+        "client_secret": login["client_secret"], "code_verifier": login["verificador"]})
+    if status != 200 or not isinstance(d, dict) or "refresh_token" not in d:
+        return f"Não consegui concluir o login no Google (erro {status})."
+    js(AGENDA_TOKEN, {"client_id": login["client_id"], "client_secret": proteger(login["client_secret"]),
+                      "refresh_token": proteger(d["refresh_token"]), "access_token": d["access_token"],
+                      "expira": time.time() + d.get("expires_in", 3600) - 60})
+    ESTADO["agenda_login"] = None
+    return "Google Agenda conectado! Pode fechar esta aba e voltar ao Peter."
+
+
+def agenda_token():
+    tok = jl(AGENDA_TOKEN, None)
+    if not tok:
+        raise ValueError("A agenda ainda não está conectada. Digite: ajuda agenda")
+    if time.time() >= tok["expira"]:
+        status, d = _http("https://oauth2.googleapis.com/token", dados={
+            "grant_type": "refresh_token", "client_id": tok["client_id"],
+            "client_secret": revelar(tok["client_secret"]), "refresh_token": revelar(tok["refresh_token"])})
+        if status == 0:
+            raise ValueError("Sem internet para consultar a agenda.")
+        if status != 200:
+            raise ValueError("O login do Google venceu. Digite: conectar agenda")
+        tok["access_token"], tok["expira"] = d["access_token"], time.time() + d.get("expires_in", 3600) - 60
+        js(AGENDA_TOKEN, tok)
+    return tok["access_token"]
+
+
+def agenda_eventos(dias=7):
+    """Eventos de hoje até os próximos dias, de todas as agendas marcadas no Google."""
+    cab = {"Authorization": "Bearer " + agenda_token()}
+    inicio = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    fim = inicio + timedelta(days=dias)
+    status, d = _http(AGENDA_API + "/users/me/calendarList", cab=cab)
+    if status != 200:
+        raise ValueError(f"Não consegui ler a agenda (erro {status}). Confira se a Google Calendar API está ativada.")
+    eventos = []
+    for cal in d.get("items", []):
+        if not (cal.get("selected") or cal.get("primary")):
+            continue
+        status, r = _http(f"{AGENDA_API}/calendars/{urllib.parse.quote(cal['id'], safe='')}/events?" + urllib.parse.urlencode({
+            "timeMin": datetime.now().astimezone().isoformat(), "timeMax": fim.astimezone().isoformat(),
+            "singleEvents": "true", "orderBy": "startTime", "maxResults": 100}), cab=cab)
+        if status != 200:
+            raise ValueError(f"Não consegui ler todos os eventos (erro {status}). Tente de novo.")
+        for e in r.get("items", []):
+            comeco = e.get("start", {})
+            if "dateTime" in comeco:
+                q = datetime.fromisoformat(comeco["dateTime"].replace("Z", "+00:00")).astimezone()
+                dia, hora = q.date(), f"{q:%H:%M}"
+            elif "date" in comeco:
+                dia, hora = date.fromisoformat(comeco["date"]), ""
+            else:
+                continue
+            eventos.append({"data": max(dia, inicio.date()).isoformat(), "hora": hora,
+                            "titulo": e.get("summary") or "(sem título)", "link": e.get("htmlLink", "")})
+    return sorted(eventos, key=lambda x: (x["data"], x["hora"]))
+
+
+def agenda_painel():
+    try:
+        eventos = agenda_eventos(1)
+    except ValueError as e:
+        return {"erro": str(e)}
+    for x in eventos:
+        x["dia"] = quando(x["data"])
+    return {"eventos": eventos}
+
+
+@rota(r"^\s*ajuda (?:da |do )?(?:google )?agenda\s*[.]?\s*$")
+def _agenda_ajuda(m, t):
+    return R("Passo a passo do Google Agenda.\n" + bloco(AJUDA_AGENDA))
+
+
+@rota(r"^\s*conectar (?:o |a |ao |com o )?(?:google )?(?:agenda|calendar|calendario)\s*[.]?\s*$")
+def _agenda_conectar(m, t):
+    return agenda_iniciar_login()
+
+
+@rota(r"^\s*desconectar (?:o |a |do |da )?(?:google )?(?:agenda|calendar|calendario)\s*[.]?\s*$")
+def _agenda_desconectar(m, t):
+    AGENDA_TOKEN.unlink(missing_ok=True)
+    return R("Desconectei o Google Agenda deste computador.")
+
+
+@rota(r"^\s*(?:por favor )?(?:me )?(?:(?:mostr\w+|ver|ler|leia|o que (?:eu )?(?:tenho|tem))\s+)?(?:(?:na|no|a|o|minha|meu)\s+){0,2}"
+      r"(?:agenda|google agenda|google calendar|(?:proximos )?(?:compromissos|eventos))(?: do google| da agenda)?"
+      r"(?:\s+(?:de |para |pra )?(hoje|amanha|(?:da |desta |dessa |nesta )?semana))?\s*[.]?\s*$")
+def _agenda_ver(m, t):
+    periodo = m.group(1) or "hoje"
+    eventos = agenda_eventos()
+    rotulo = "nos próximos 7 dias"
+    if periodo in ("hoje", "amanha"):
+        alvo = (date.today() + timedelta(days=periodo == "amanha")).isoformat()
+        eventos = [x for x in eventos if x["data"] == alvo]
+        rotulo = quando(alvo)
+    if not eventos:
+        return R(f"Não há nada no Google Agenda {rotulo}.")
+    linhas = [f"{quando(x['data'], x['hora'])}: {x['titulo']}." for x in eventos[:20]]
+    return R(f"No Google Agenda, {rotulo}:\n" + "\n".join(linhas))
+
+
+AGENDA_JS = r"""<script>
+(function(){
+ const c=document.createElement("div");c.className="card";
+ c.innerHTML='<h2>Google Agenda</h2><div id="agenda" style="max-height:30vh;overflow-y:auto"></div>';
+ document.querySelector("aside").children[0].after(c);
+ const aviso=t=>'<p style="color:var(--mudo);padding:6px 0">'+esc(t)+"</p>";
+ async function agenda(){try{const r=await(await fetch("/api/agenda")).json();
+  if(r.erro){$("#agenda").innerHTML=aviso(r.erro);return}
+  $("#agenda").innerHTML=r.eventos.length?r.eventos.map(x=>'<div class="t"><span><b class="hr">'+esc(x.dia)+(x.hora?" "+x.hora:"")+"</b> "+esc(x.titulo)+
+   "</span></div>").join(""):aviso("Nada para hoje.")}
+  catch(e){$("#agenda").innerHTML=aviso("Não consegui carregar a agenda.")}}
+ agenda();setInterval(agenda,300000);window.addEventListener("focus",agenda);
+})();
+</script><style>body.priv #agenda{filter:blur(7px)}</style>"""
+HTML = HTML.replace("</body></html>", AGENDA_JS + "</body></html>")
+
+
+# ---- layout: painéis dos dois lados, chat no meio
+LAYOUT_3 = r"""<style>
+@media(min-width:821px){
+ main{grid-template-columns:clamp(230px,22vw,310px) minmax(0,1fr) clamp(230px,22vw,310px)}
+ .reator{left:50%}
+}
+aside{overflow-y:auto;min-height:0}
+aside>.card{flex:none}
+@media(max-width:820px){main>section{order:1}#esq{order:2}main>aside:not(#esq){order:3}}
+</style>
+<script>
+(function(){
+ const main=document.querySelector("main"),esq=document.createElement("aside");
+ esq.id="esq";esq.className="col";main.prepend(esq);
+ ["lista","agenda","habs"].forEach(id=>{const c=document.getElementById(id)?.closest(".card");if(c)esq.append(c)});
+})();
+</script>"""
+HTML = HTML.replace("</body></html>", LAYOUT_3 + "</body></html>")
+
+
 # ------------------------------------------------------------------ servidor
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -3743,6 +3924,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._ok():
             return self.send_error(403)
         rota = urllib.parse.urlparse(self.path)
+        if rota.path == "/agenda/callback":
+            msg = html.escape(agenda_callback(urllib.parse.parse_qs(rota.query)))
+            return self.enviar("<meta charset='utf-8'><h2>" + msg + "</h2>", "text/html")
+        if rota.path == "/api/agenda":
+            return self.enviar(agenda_painel())
         if rota.path == "/callback":
             msg = html.escape(spotify_callback(urllib.parse.parse_qs(rota.query)))
             return self.enviar("<meta charset='utf-8'><body style='font:22px sans-serif;background:#060a1c;color:#fff;"
